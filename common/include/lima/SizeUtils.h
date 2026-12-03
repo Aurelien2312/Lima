@@ -145,6 +145,7 @@ inline bool operator !=(const Point& p1, const Point& p2)
 }
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, const Point& p);
+LIMACORE_API std::istream& operator >>(std::istream& is, Point& p);
 
 
 
@@ -167,6 +168,8 @@ enum YBorder {
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, XBorder xb);
 LIMACORE_API std::ostream& operator <<(std::ostream& os, YBorder yb);
+LIMACORE_API std::istream& operator >>(std::istream& is, XBorder& xb);
+LIMACORE_API std::istream& operator >>(std::istream& is, YBorder& yb);
 
 class LIMACORE_API Corner
 {
@@ -239,6 +242,7 @@ inline bool Corner::operator ==(const Corner& c)
 extern const Corner TopLeft, TopRight, BottomLeft, BottomRight;
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, const Corner& c);
+LIMACORE_API std::istream& operator >>(std::istream& is, Corner& c);
 
 
 /*******************************************************************
@@ -296,6 +300,9 @@ class LIMACORE_API Size
 	static Point checkValid(const Point& p);
 
 	Point m_xy;
+	
+	friend bool operator ==(const Size& s1, const Size& s2);
+	friend bool operator !=(const Size& s1, const Size& s2);
 };
 
 inline bool Size::isValidCoord(int i)
@@ -310,7 +317,18 @@ inline Point Size::checkValid(const Point& p)
 	return p;
 }
 
+inline bool operator ==(const Size& s1, const Size& s2)
+{
+	return (s1.m_xy == s2.m_xy);
+}
+
+inline bool operator !=(const Size& s1, const Size& s2)
+{
+	return !(s1 == s2);
+}
+
 LIMACORE_API std::ostream& operator <<(std::ostream& os, const Size& s);
+LIMACORE_API std::istream& operator >>(std::istream& is, Size& s);
 
 
 /*******************************************************************
@@ -351,14 +369,28 @@ class LIMACORE_API Bin
 
 	Bin& operator /=(const Point& p)
 	{ m_xy = checkValid(m_xy / p); return *this; }
-	void swap()
+	
+	void swapDimensions()
 	{ m_xy.swap(); }
  private:
 	static bool isValidCoord(int i);
 	static Point checkValid(const Point& p);
 
 	Point m_xy;
+
+	friend bool operator ==(const Bin& s1, const Bin& s2);
+	friend bool operator !=(const Bin& s1, const Bin& s2);
 };
+
+inline bool operator ==(const Bin& s1, const Bin& s2)
+{
+	return (s1.m_xy == s2.m_xy);
+}
+
+inline bool operator !=(const Bin& s1, const Bin& s2)
+{
+	return !(s1 == s2);
+}
 
 inline bool Bin::isValidCoord(int i)
 {
@@ -373,6 +405,7 @@ inline Point Bin::checkValid(const Point& p)
 }
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, const Bin& bin);
+LIMACORE_API std::istream& operator >>(std::istream& is, Bin& bin);
 
 
 /*******************************************************************
@@ -417,6 +450,8 @@ inline std::ostream& operator <<(std::ostream& os, const Flip& flip)
      << ">";
   return os;
 }
+
+LIMACORE_API std::istream& operator >>(std::istream& is, Flip& flip);
 
 inline Flip operator-(const Flip &f,const Flip &s)
 {
@@ -704,6 +739,7 @@ inline bool operator !=(const Roi& r1, const Roi& r2)
 }
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, const Roi& roi);
+LIMACORE_API std::istream& operator >>(std::istream& is, Roi& roi);
 
 
 /*******************************************************************
@@ -730,10 +766,12 @@ class LIMACORE_API FrameDim
 	ImageType getImageType() const;
 
 	int getDepth() const;
+	bool isSigned() const;
 	int getMemSize() const;
 
 	static int getImageTypeBpp(ImageType type);
 	static int getImageTypeDepth(ImageType type);
+	static bool isImageTypeSigned(ImageType type);
 
 	FrameDim& operator *=(const Point& point);
 	FrameDim& operator /=(const Point& point);
@@ -798,6 +836,11 @@ inline int FrameDim::getDepth() const
 	return m_depth;
 }
 
+inline bool FrameDim::isSigned() const
+{
+	return isImageTypeSigned(m_type);
+}
+
 inline int FrameDim::getMemSize() const
 {
 	return Point(m_size).getArea() * m_depth;
@@ -860,6 +903,7 @@ inline FrameDim operator /(const FrameDim& fdim, const Point& point)
 }
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, const FrameDim& fdim);
+LIMACORE_API std::istream& operator >>(std::istream& is, FrameDim& fdim);
 
 /*******************************************************************
  * \class ArcRoi

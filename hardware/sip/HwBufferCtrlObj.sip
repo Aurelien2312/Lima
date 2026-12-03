@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -27,6 +27,10 @@ class HwBufferCtrlObj
 public:
 	HwBufferCtrlObj();
 	virtual ~HwBufferCtrlObj();
+
+	virtual void setAllocParameters(const BufferHelper::Parameters& alloc_params);
+	virtual void getAllocParameters(      BufferHelper::Parameters& alloc_params /Out/);
+	virtual void prepareAlloc(int nb_buffers);
 
 	virtual void setFrameDim(const FrameDim& frame_dim) = 0;
 	virtual void getFrameDim(FrameDim& frame_dim /Out/) = 0;

@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -19,6 +19,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program; if not, see <http://www.gnu.org/licenses/>.
 //###########################################################################
+
+
+
 %MappedType HeaderMap
 {
 %TypeHeaderCode
@@ -29,18 +32,23 @@ typedef std::pair<std::string, std::string> HeaderValue;
 %End
 
 %ConvertToTypeCode
-if (sipIsErr == NULL)
-   return PyDict_Check(sipPy);
+   PyObject *key, *value;
+   Py_ssize_t pos;
+   
+   if (sipIsErr == NULL)
+   {
+       bool aReturnFlag = PyDict_Check(sipPy);
+       pos = 0;
+       while(aReturnFlag && PyDict_Next(sipPy, &pos, &key, &value))
+           aReturnFlag = sipCheckConvertFromPyStr(key) && sipCheckConvertFromPyStr(value);
+
+       return aReturnFlag;
+   }
 
     *sipCppPtr = new HeaderMap();
-    PyObject *key, *value;
-    SIP_SSIZE_T pos = 0;
-
+    pos = 0;
     while (PyDict_Next(sipPy, &pos, &key, &value)) 
-    {
-	if(PyString_Check(key) && PyString_Check(value))
-	   (*sipCppPtr)->insert(HeaderValue(PyString_AS_STRING(key),PyString_AS_STRING(value)));
-    }
+        (*sipCppPtr)->insert(HeaderValue(sipConvertFromPyStr(key),sipConvertFromPyStr(value)));
 
     return sipGetState(sipTransferObj);
 %End
@@ -49,9 +57,10 @@ if (sipIsErr == NULL)
     PyObject* aReturnDict = PyDict_New();
     for(HeaderMap::iterator i = sipCpp->begin();i != sipCpp->end();++i)
 	{
-	  PyObject *value = PyString_FromString(i->second.c_str());
-	  PyDict_SetItemString(aReturnDict,i->first.c_str(),value);
-	  Py_DECREF(value);
+	  PyObject *key = sipConvertToPyStr(i->first);
+	  PyObject *value = sipConvertToPyStr(i->second);
+	  PyDict_SetItem(aReturnDict,key,value);
+	  Py_DECREF(key); Py_DECREF(value);
 	}
 return aReturnDict;
 %End
@@ -74,22 +83,22 @@ if (sipIsErr == NULL)
 	{
 	 PyObject *first = PySequence_GetItem(sipPy,0);
 	 PyObject *second = PySequence_GetItem(sipPy,1);
-	 aCheckFlag = (PyString_Check(first) && PyString_Check(second));
+	 aCheckFlag = (sipCheckConvertFromPyStr(first) && sipCheckConvertFromPyStr(second));
 	 Py_DECREF(first);Py_DECREF(second);
 	}
      return aCheckFlag;
    }
     PyObject *first = PySequence_GetItem(sipPy,0);
     PyObject *second = PySequence_GetItem(sipPy,1);
-    *sipCppPtr = new HeaderValue(PyString_AS_STRING(first),PyString_AS_STRING(second));
+    *sipCppPtr = new HeaderValue(sipConvertFromPyStr(first),sipConvertFromPyStr(second));
     Py_DECREF(first);Py_DECREF(second);
 
     return sipGetState(sipTransferObj);
 %End
 
 %ConvertFromTypeCode
-PyObject *key = PyString_FromString(sipCpp->first.c_str());
-PyObject *value = PyString_FromString(sipCpp->second.c_str());
+PyObject *key = sipConvertToPyStr(sipCpp->first);
+PyObject *value = sipConvertToPyStr(sipCpp->second);
 PyObject* aReturnTuple = PyTuple_Pack(2,key,value);
 Py_DECREF(key);Py_DECREF(value);
 
@@ -131,6 +140,12 @@ using namespace lima;
 	CBFMiniHeader,
 	HDF5GZ,
 	HDF5BS,
+	HDF5JP2K,
+    };
+
+    enum Jp2kCompressionCodec {
+	JP2KOpenJPH,
+	JP2KKakadu,
     };
 
     enum SavingMode {
@@ -155,9 +170,13 @@ using namespace lima;
       CtSaving::FileFormat fileFormat;
       CtSaving::SavingMode savingMode;
       CtSaving::OverwritePolicy overwritePolicy;
+      bool useHwComp;
       std::string indexFormat;
       long framesPerFile;
+      long everyNFrames;
       long nbframes;
+      double jp2kCompressionRatio;
+      CtSaving::Jp2kCompressionCodec jp2kCompressionCodec;
 
       Parameters();
       void checkValid() const;
@@ -206,12 +225,31 @@ using namespace lima;
     void getOverwritePolicy(OverwritePolicy& policy /Out/, 
                             int stream_idx=0) const;
 
+    void setUseHwComp(bool  policy, int stream_idx=0);
+    void getUseHwComp(bool& policy /Out/, int stream_idx=0) const;
+
     void setFramesPerFile(unsigned long frames_per_file, int stream_idx=0);
-    void getFramesPerFile(unsigned long& frames_per_file /Out/, 
-                         int stream_idx=0) const;
+    void getFramesPerFile(unsigned long& frames_per_file /Out/, int stream_idx=0) const;
+
+    void setEveryNFrames(long frames_per_file, int stream_idx=0);
+    void getEveryNFrames(long& frames_per_file /Out/, int stream_idx=0) const;
+
+    void setJp2kCompressionRatio(double ratio, int stream_idx=0);
+    void getJp2kCompressionRatio(double& ratio /Out/, int stream_idx=0) const;
+
+    void setJp2kCompressionCodec(Jp2kCompressionCodec codec, int stream_idx=0);
+    void getJp2kCompressionCodec(Jp2kCompressionCodec& codec /Out/, int stream_idx=0) const;
 
     void setManagedMode(ManagedMode mode);
     void getManagedMode(ManagedMode &mode /Out/) const;
+
+    // --- ZBuffers
+    
+    void setZBufferParameters(const BufferHelper::Parameters& pars,
+                              int stream_idx = 0);
+    void getZBufferParameters(BufferHelper::Parameters& pars /Out/,
+                              int stream_idx = 0);
+    void getNbZBuffers(int& nb_zbuffers /Out/);
 
     // --- common headers
 
@@ -252,6 +290,10 @@ using namespace lima;
 
     void setStatisticHistorySize(int aSize, int stream_idx=0);
     int getStatisticHistorySize(int stream_idx=0) const;
+
+    void setEnableLogStat(bool enable, int stream_idx=0);
+    void getEnableLogStat(bool &enable /Out/, int stream_idx=0) const;
+
     // --- misc
 
     void clear();
@@ -264,4 +306,7 @@ using namespace lima;
 
     void getMaxConcurrentWritingTask(int& nb_thread /Out/,int stream_idx = 0) const;
     void setMaxConcurrentWritingTask(int,int stream_idx = 0);
+    
+  private:
+    CtSaving(const CtSaving&);
  };

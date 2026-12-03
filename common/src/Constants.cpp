@@ -28,6 +28,74 @@
 using namespace lima;
 using namespace std;
 
+Data::TYPE lima::convert_imagetype_to_datatype(ImageType in)
+{
+	Data::TYPE res = Data::UNDEF;
+
+	switch (in) {
+	case Bpp8:
+		res = Data::UINT8; break;
+	case Bpp8S:
+		res = Data::INT8; break;
+	case Bpp10:
+	case Bpp12:
+	case Bpp14:
+	case Bpp16:
+		res = Data::UINT16; break;
+	case Bpp16S:
+		res = Data::INT16; break;
+	case Bpp32:
+		res = Data::UINT32; break;
+	case Bpp32S:
+		res = Data::INT32; break;
+	case Bpp32F:
+		res = Data::FLOAT; break;
+	case Bpp1:
+	case Bpp2:
+	case Bpp4:
+	case Bpp6:
+		res = Data::UINT8; break;
+	case Bpp24:
+	case Bpp28:
+		res = Data::UINT32; break;
+	case Bpp24S:
+		res = Data::INT32; break;
+	case Bpp64:
+		res = Data::UINT64; break;
+	case Bpp64S:
+		res = Data::INT64; break;
+	}
+
+	return res;
+}
+
+std::ostream& lima::operator <<(std::ostream& os, Data::TYPE data_type)
+{
+	os << convert_2_string(data_type);
+	return os;
+}
+
+const char* lima::convert_2_string(Data::TYPE data_type)
+{
+	switch (data_type)
+	{
+	case Data::UNDEF: return "UNDEF";
+	case Data::UINT8: return "UINT8";
+	case Data::INT8: return "INT8";
+	case Data::UINT16: return "UINT16";
+	case Data::INT16: return "INT16";
+	case Data::UINT32: return "UINT32";
+	case Data::INT32: return "INT32";
+	case Data::UINT64: return "UINT64";
+	case Data::INT64: return "INT64";
+	case Data::FLOAT: return "FLOAT";
+	case Data::DOUBLE: return "DOUBLE";
+	}
+
+	throw LIMA_COM_EXC(InvalidValue, "ImageType can't be ") << data_type;
+	return nullptr;
+}
+
 ostream& lima::operator <<(ostream& os, AlignDir align_dir)
 {
 	const char *name = "Unknown";
@@ -62,6 +130,8 @@ const char* lima::convert_2_string(ImageType image_type)
 	case Bpp24:		name = "Bpp24";		break;
 	case Bpp24S:		name = "Bpp24S";	break;
     case Bpp28:		name = "Bpp28";	break;
+	case Bpp64:		name = "Bpp64";     break;
+	case Bpp64S:		name = "Bpp64S";    break;
 	}
 	return name;
 }
@@ -91,7 +161,9 @@ void lima::convert_from_string(const std::string& val,
   else if(buffer == "bpp6") 	image_type = Bpp6;
   else if(buffer == "bpp24") 	image_type = Bpp24;
   else if(buffer == "bpp24s") 	image_type = Bpp24S;
-  else if(buffer == "Bpp28") 	image_type = Bpp28;
+  else if(buffer == "bpp28") 	image_type = Bpp28;
+  else if(buffer == "bpp64")    image_type = Bpp64;
+  else if(buffer == "bpp64s")   image_type = Bpp64S;
   else
     {
       std::ostringstream msg;
@@ -103,6 +175,14 @@ void lima::convert_from_string(const std::string& val,
 ostream& lima::operator <<(ostream& os, ImageType image_type)
 {
 	return os << convert_2_string(image_type);
+}
+
+istream& lima::operator >>(istream& is, ImageType& image_type)
+{
+	string s;
+	is >> s;
+	convert_from_string(s, image_type);
+	return is;
 }
 
 const char* lima::convert_2_string(AcqMode acq_mode)
@@ -136,6 +216,14 @@ void lima::convert_from_string(const std::string& val,
 ostream& lima::operator <<(ostream& os, AcqMode acq_mode)
 {
 	return os << convert_2_string(acq_mode);
+}
+
+istream& lima::operator >>(istream& is, AcqMode& acq_mode)
+{
+	string s;
+	is >> s;
+	convert_from_string(s, acq_mode);
+	return is;
 }
 
 const char* lima::convert_2_string(TrigMode trig_mode)
@@ -179,6 +267,14 @@ ostream& lima::operator <<(ostream& os, TrigMode trig_mode)
 	return os << convert_2_string(trig_mode);
 }
 
+istream& lima::operator >>(istream& is, TrigMode& trig_mode)
+{
+	string s;
+	is >> s;
+	convert_from_string(s, trig_mode);
+	return is;
+}
+
 ostream& lima::operator <<(ostream& os, BufferMode buffer_mode)
 {
 	const char *name = "Unknown";
@@ -220,6 +316,14 @@ void lima::convert_from_string(const std::string& val,
 ostream& lima::operator <<(ostream& os,ShutterMode shutter_mode)
 {
   return os << convert_2_string(shutter_mode);
+}
+
+istream& lima::operator >>(istream& is, ShutterMode& shutter_mode)
+{
+	string s;
+	is >> s;
+	convert_from_string(s, shutter_mode);
+	return is;
 }
 
 ostream& lima::operator <<(ostream& os, AcqStatus acq_status)
@@ -343,10 +447,18 @@ void lima::convert_from_string(const std::string& val,
       throw LIMA_EXC(Common,InvalidValue,msg.str());
     }
 }
-ostream& lima::operator <<(ostream& os, VideoMode aVideoMode)
+ostream& lima::operator <<(ostream& os, VideoMode videoMode)
 {
-  return os << convert_2_string(aVideoMode);
+  return os << convert_2_string(videoMode);
 }
+istream& lima::operator >>(istream& is, VideoMode& videoMode)
+{
+	string s;
+	is >> s;
+	convert_from_string(s, videoMode);
+	return is;
+}
+
 const char* lima::convert_2_string(RotationMode rotationMode)
 {
   const char *aHumanReadablePt;
@@ -382,4 +494,51 @@ void lima::convert_from_string(const std::string& val,
 ostream& lima::operator <<(ostream& os,RotationMode rotationMode)
 {
   return os << convert_2_string(rotationMode);
+}
+istream& lima::operator >>(istream& is, RotationMode& rotationMode)
+{
+	string s;
+	is >> s;
+	convert_from_string(s, rotationMode);
+	return is;
+}
+
+const char* lima::convert_2_string(BinMode binMode)
+{
+  const char *aHumanReadablePt;
+  switch(binMode)
+    {
+    case Bin_Sum:   aHumanReadablePt = "Bin_Sum";	break;
+    case Bin_Mean: 	aHumanReadablePt = "Bin_Mean";	break;
+    default:        aHumanReadablePt = "Unknown";		break;
+    }
+  return aHumanReadablePt;
+}
+void lima::convert_from_string(const std::string& val,
+			       BinMode& binMode)
+{
+  std::string buffer = val;
+  std::transform(buffer.begin(),buffer.end(),
+		 buffer.begin(),::tolower);
+
+  if(buffer == "bin_sum")       binMode = Bin_Sum;
+  else if(buffer == "bin_mean") binMode = Bin_Mean;
+  else
+    {
+      std::ostringstream msg;
+      msg << "BinMode can't be:" << DEB_VAR1(val);
+      throw LIMA_EXC(Common,InvalidValue,msg.str());
+    }
+
+}
+ostream& lima::operator <<(ostream& os,BinMode binMode)
+{
+  return os << convert_2_string(binMode);
+}
+istream& lima::operator >>(istream& is, BinMode& binMode)
+{
+	string s;
+	is >> s;
+	convert_from_string(s, binMode);
+	return is;
 }

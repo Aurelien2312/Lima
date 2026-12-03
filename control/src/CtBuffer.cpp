@@ -22,20 +22,31 @@
 #include "lima/CtBuffer.h"
 #include "lima/CtAccumulation.h"
 #include "lima/CtSaving.h"
+#include "lima/SidebandData.h"
+
+#ifdef __unix
+#include <malloc.h>
+#endif
 
 using namespace lima;
 
-class CtBuffer::_DataDestroyCallback : public Buffer::Callback
+static const double WAIT_BUFFERS_RELEASED_TIMEOUT = 5.0;
+
+class CtBuffer::_DataBuffer : public MappedBuffer
 {
 public:
-  _DataDestroyCallback(CtBuffer &buffer) : m_buffer(buffer) {}
+  _DataBuffer(CtBuffer &buffer, void *p)
+    : MappedBuffer(p, [&](void *) { buffer._release(this); }), m_map_ref(NULL)
+  {}
 
-  virtual void destroy(void *dataPt)
+  const char *type() const override
   {
-    m_buffer.m_hw_buffer_cb->release(dataPt);
+    return "Managed";
   }
+
 private:
-  CtBuffer& m_buffer;
+  friend class CtBuffer;
+  void *m_map_ref;
 };
 
 bool CtBufferFrameCB::newFrameReady(const HwFrameInfoType& frame_info)
@@ -52,18 +63,29 @@ bool CtBufferFrameCB::newFrameReady(const HwFrameInfoType& frame_info)
 }
 
 CtBuffer::CtBuffer(HwInterface *hw)
-  : m_frame_cb(NULL),m_ct_accumulation(NULL),
-    m_data_destroy_callback(NULL)
-
+  : m_frame_cb(NULL),m_ct_accumulation(NULL),m_nb_buffers(0),m_mapped_frames(0)
+#ifdef __unix
+    ,m_malloc_trim_pad(0)
+#endif
 {
   DEB_CONSTRUCTOR();
 
   if (!hw->getHwCtrlObj(m_hw_buffer))
     THROW_CTL_ERROR(Error) <<  "Cannot get hardware buffer object";
 
+  // try to get default HW AllocParams, if possible
+  try {
+    m_hw_buffer->getAllocParameters(m_params);
+  } catch (...) {
+  }
+  // If HW params are not initialized, set the default
+  if (m_params == Parameters())
+    m_params.initMem = true;
+  if (m_params.reqMemSizePercent == 0.0)
+    m_params.reqMemSizePercent = 70.0;
+  m_hw_buffer->setAllocParameters(m_params);
+
   m_hw_buffer_cb = m_hw_buffer->getBufferCallback();
-  if(m_hw_buffer_cb)
-    m_data_destroy_callback = new _DataDestroyCallback(*this);
 }
 
 CtBuffer::~CtBuffer()
@@ -71,7 +93,6 @@ CtBuffer::~CtBuffer()
   DEB_DESTRUCTOR();
 
   unregisterFrameCallback();
-  delete m_data_destroy_callback;
 }
 
 void CtBuffer::registerFrameCallback(CtControl *ct) 
@@ -94,84 +115,54 @@ void CtBuffer::unregisterFrameCallback()
   }
 }
 
-void CtBuffer::setPars(Parameters pars) 
+void CtBuffer::setAllocParameters(const Parameters& params)
 {
   DEB_MEMBER_FUNCT();
+  DEB_PARAM() << DEB_VAR1(params);
 
-  setMode(pars.mode);
-  setNumber(pars.nbBuffers);
-  setMaxMemory(pars.maxMemory);
+  double max_memory = params.reqMemSizePercent;
+  if ((max_memory < 0.0) || (max_memory >= 100.0))
+    THROW_CTL_ERROR(InvalidValue) <<  "Max memory usage outside [0,100) range";
+
+  m_hw_buffer->setAllocParameters(params);
+  m_params = params;
 }
 
-void CtBuffer:: getPars(Parameters& pars) const
+void CtBuffer::getAllocParameters(Parameters& params) const
 {
   DEB_MEMBER_FUNCT();
-
-  pars= m_pars;
-
-  DEB_RETURN() << DEB_VAR1(pars);
+  params = m_params;
+  DEB_RETURN() << DEB_VAR1(params);
 }
 
-void CtBuffer:: setMode(BufferMode mode)
+void CtBuffer::getNumber(long& nb_buffers) const
 {
   DEB_MEMBER_FUNCT();
-  DEB_PARAM() << DEB_VAR1(mode);
-
-  m_pars.mode= mode;
-}
-
-void CtBuffer:: getMode(BufferMode& mode) const
-{
-  DEB_MEMBER_FUNCT();
-
-  mode= m_pars.mode;
-
-  DEB_RETURN() << DEB_VAR1(mode);
-}
-
-void CtBuffer:: setNumber(long nb_buffers)
-{
-  DEB_MEMBER_FUNCT();
-  DEB_PARAM() << DEB_VAR1(nb_buffers);
-
-  m_pars.nbBuffers= nb_buffers;
-}
-
-void CtBuffer:: getNumber(long& nb_buffers) const
-{
-  DEB_MEMBER_FUNCT();
-
-  nb_buffers= m_pars.nbBuffers;
-
+  nb_buffers = m_nb_buffers;
   DEB_RETURN() << DEB_VAR1(nb_buffers);
+}
+
+void CtBuffer::getMaxHwNumber(long& nb_buffers) const
+{
+  int max_nb_buffers;
+  m_hw_buffer->getMaxNbBuffers(max_nb_buffers);
+  nb_buffers = max_nb_buffers;
+}
+
+void CtBuffer::getMaxAccNumber(long& nb_buffers) const
+{
+  int max_nb_buffers = 0;
+  if(m_ct_accumulation)
+    m_ct_accumulation->getMaxNbBuffers(max_nb_buffers);
+  nb_buffers = max_nb_buffers;
 }
 
 void CtBuffer::getMaxNumber(long& nb_buffers) const
 {
-  int max_nbuffers;
-  m_hw_buffer->getMaxNbBuffers(max_nbuffers);
-  max_nbuffers = int(max_nbuffers * m_pars.maxMemory / 100.);
-  nb_buffers = max_nbuffers;
-}
-
-void CtBuffer:: setMaxMemory(short max_memory)
-{
-  DEB_MEMBER_FUNCT();
-  DEB_PARAM() << DEB_VAR1(max_memory);
-
-  if ((max_memory<1)||(max_memory>100))
-    THROW_CTL_ERROR(InvalidValue) <<  "Max memory usage between 1 and 100";
-
-  m_pars.maxMemory= max_memory;
-}
-	
-void CtBuffer::getMaxMemory(short& max_memory) const
-{
-  DEB_MEMBER_FUNCT();
-
-  max_memory= m_pars.maxMemory;
-
-  DEB_RETURN() << DEB_VAR1(max_memory);
+  if(m_ct_accumulation)
+    getMaxAccNumber(nb_buffers);
+  else
+    getMaxHwNumber(nb_buffers);
 }
 
 void CtBuffer::getFrame(Data &aReturnData,int frameNumber,int readBlockLen)
@@ -204,8 +195,6 @@ void CtBuffer::getFrame(Data &aReturnData,int frameNumber,int readBlockLen)
 void CtBuffer::reset()
 {
   DEB_MEMBER_FUNCT();
-
-  m_pars.reset();
 }
 
 void CtBuffer::setup(CtControl *ct)
@@ -226,7 +215,6 @@ void CtBuffer::setup(CtControl *ct)
   CtSaving::ManagedMode saving_mode;
   saving->getManagedMode(saving_mode);
   
-
   img= ct->image();
   img->getHwImageDim(fdim);
 
@@ -244,7 +232,7 @@ void CtBuffer::setup(CtControl *ct)
   case Accumulation:
     concat_nframes= 1;
     m_ct_accumulation = ct->accumulation();
-    hwNbBuffer = 16;
+    m_ct_accumulation->getHwNbBuffers(hwNbBuffer);
     break;
   case Concatenation:
     acq->getConcatNbFrames(concat_nframes);
@@ -256,25 +244,43 @@ void CtBuffer::setup(CtControl *ct)
   m_hw_buffer->setFrameDim(fdim);
   m_hw_buffer->setNbConcatFrames(concat_nframes);
 
-  long max_nbuffers;
-  getMaxNumber(max_nbuffers);
-  if (hwNbBuffer > max_nbuffers)
-    hwNbBuffer = max_nbuffers;
+  long max_hw_nb_buffers, max_nb_buffers;
+  getMaxHwNumber(max_hw_nb_buffers);
+  getMaxNumber(max_nb_buffers);
+
+  if (hwNbBuffer > max_hw_nb_buffers) {
+    if(m_ct_accumulation)
+      THROW_CTL_ERROR(Error) << "Invalid acc_hw_nb_buffers: max is "
+			     << max_hw_nb_buffers;
+    hwNbBuffer = max_hw_nb_buffers;
+  }
+  m_hw_buffer->prepareAlloc(hwNbBuffer);
   m_hw_buffer->setNbBuffers(hwNbBuffer);
 
-  if(nbuffers > max_nbuffers)
-    nbuffers = max_nbuffers;
-  m_pars.nbBuffers = nbuffers;
+  if(nbuffers > max_nb_buffers)
+    nbuffers = max_nb_buffers;
+  m_nb_buffers = nbuffers;
   registerFrameCallback(ct);
   m_frame_cb->m_ct_accumulation = m_ct_accumulation;
 
-  if(m_hw_buffer_cb)
+  if(m_hw_buffer_cb) {
+    const double& timeout = WAIT_BUFFERS_RELEASED_TIMEOUT;
+    if (!waitBuffersReleased(timeout))
+      THROW_CTL_ERROR(Error) << "Buffers still in use!";
     m_hw_buffer_cb->releaseAll();
+  }
+
+#ifdef __unix
+  bool use_malloc_trim = (m_malloc_trim_pad != -1);
+  if (use_malloc_trim) {
+    DEB_TRACE() << "CtBuffer: calling malloc_trim(" << m_malloc_trim_pad << ") ...";
+    malloc_trim(m_malloc_trim_pad);
+  }
+#endif
 }
 
-void CtBuffer::transformHwFrameInfoToData(Data &fdata,
-					  const HwFrameInfoType& frame_info,
-					  int readBlockLen)
+void CtBuffer::_initDataFromHwFrameInfo(Data &fdata, const HwFrameInfoType& frame_info,
+					int readBlockLen)
 {
   DEB_STATIC_FUNCT();
   DEB_PARAM() << DEB_VAR2(frame_info, readBlockLen);
@@ -283,37 +289,9 @@ void CtBuffer::transformHwFrameInfoToData(Data &fdata,
   Size fsize;
 
   ftype= frame_info.frame_dim.getImageType();
-  switch (ftype) {
-  case Bpp8:
-    fdata.type= Data::UINT8; break;
-  case Bpp8S:
-    fdata.type = Data::INT8; break;
-  case Bpp10:
-  case Bpp12:
-  case Bpp14:
-  case Bpp16:
-    fdata.type= Data::UINT16; break;
-  case Bpp16S:
-    fdata.type = Data::INT16; break;
-  case Bpp32:
-    fdata.type= Data::UINT32; break;
-  case Bpp32S:
-    fdata.type = Data::INT32; break;
-  case Bpp32F:
-    fdata.type = Data::FLOAT; break;
-  case Bpp1:
-  case Bpp2:
-  case Bpp4:
-  case Bpp6:
-    fdata.type= Data::UINT8; break;
-  case Bpp24:
-  case Bpp28:
-    fdata.type= Data::UINT32; break;
-  case Bpp24S:
-    fdata.type = Data::INT32; break;
-  default:
-    THROW_CTL_ERROR(InvalidValue) << "Data type not yet managed" << DEB_VAR1(ftype);
-  }
+  fdata.type = convert_imagetype_to_datatype(ftype);
+  if (fdata.type == Data::UNDEF)
+    THROW_CTL_ERROR(InvalidValue) << "Data type not yet supported" << DEB_VAR1(ftype);
 
   fsize= frame_info.frame_dim.getSize();
   fdata.dimensions.push_back(fsize.getWidth());
@@ -323,15 +301,8 @@ void CtBuffer::transformHwFrameInfoToData(Data &fdata,
   fdata.frameNumber= frame_info.acq_frame_nb;
   fdata.timestamp = frame_info.frame_timestamp;
 
-  Buffer *fbuf = new Buffer();
-  fbuf->data = frame_info.frame_ptr;
-  if(frame_info.buffer_owner_ship == HwFrameInfoType::Managed)
-    fbuf->owner = Buffer::MAPPED;
-  else
-    fbuf->owner = Buffer::SHARED;
-
-  fdata.setBuffer(fbuf);
-  fbuf->unref();
+  if(!frame_info.sideband_data.empty())
+    fdata.sideband = frame_info.sideband_data;
 }
 
 void CtBuffer::getDataFromHwFrameInfo(Data &fdata,
@@ -340,32 +311,68 @@ void CtBuffer::getDataFromHwFrameInfo(Data &fdata,
 {
   DEB_MEMBER_FUNCT();
 
-  transformHwFrameInfoToData(fdata,frame_info,readBlockLen);
+  bool managed= (frame_info.buffer_owner_ship == HwFrameInfoType::Managed);
+  if(!managed || !m_hw_buffer_cb) {
+    std::function<void(void *)> empty_deleter;
+    getDataFromAnonymousHwFrameInfo(fdata, frame_info, empty_deleter, readBlockLen);
+    return;
+  }
+
+  _initDataFromHwFrameInfo(fdata,frame_info,readBlockLen);
+
   // Manage Buffer callback
-  if(m_hw_buffer_cb)
-    {
-      m_hw_buffer_cb->map(frame_info.frame_ptr);
-      fdata.buffer->callback = m_data_destroy_callback;
-    }
+  _DataBuffer *fbuf= new _DataBuffer(*this,frame_info.frame_ptr);
+  fdata.setBuffer(fbuf);
+  fbuf->unref();
+  fbuf->m_map_ref= m_hw_buffer_cb->map(fbuf->data);
+
+  AutoMutex l(m_cond.mutex());
+  ++m_mapped_frames;
+
   DEB_RETURN() << DEB_VAR1(fdata);
 }
-// -----------------
-// struct Parameters
-// -----------------
-CtBuffer::Parameters::Parameters()
-{
-  DEB_CONSTRUCTOR();
 
-  reset();
-}
-
-void CtBuffer::Parameters::reset()
+void CtBuffer::_release(_DataBuffer *fbuf)
 {
   DEB_MEMBER_FUNCT();
-
-  mode= Linear;
-  nbBuffers= 1;
-  maxMemory= 70;
-
-  DEB_TRACE() << *this;
+  m_hw_buffer_cb->release(fbuf->m_map_ref);
+  AutoMutex l(m_cond.mutex());
+  if(--m_mapped_frames == 0)
+    m_cond.signal();
 }
+
+bool CtBuffer::waitBuffersReleased(double timeout)
+{
+  DEB_MEMBER_FUNCT();
+  DEB_PARAM() << DEB_VAR1(timeout);
+
+  if(!m_hw_buffer_cb)
+    return true;
+
+  AutoMutex l(m_cond.mutex());
+  Timestamp end = Timestamp::now() + Timestamp(timeout);
+  double t;
+  while((m_mapped_frames > 0) && ((t = end - Timestamp::now()) > 0))
+    m_cond.wait(t);
+  bool all_released = (m_mapped_frames == 0);
+  DEB_RETURN() << DEB_VAR2(all_released, m_mapped_frames);
+  return all_released;
+}
+
+#ifdef __unix
+
+void CtBuffer::setMallocTrimPad(unsigned long pad)
+{
+  DEB_MEMBER_FUNCT();
+  DEB_PARAM() << DEB_VAR1(pad);
+  m_malloc_trim_pad = pad;
+}
+
+void CtBuffer::getMallocTrimPad(unsigned long& pad) const
+{
+  DEB_MEMBER_FUNCT();
+  pad = m_malloc_trim_pad;
+  DEB_RETURN() << DEB_VAR1(pad);
+}
+
+#endif

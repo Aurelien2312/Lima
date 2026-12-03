@@ -34,11 +34,12 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
-#include <unistd.h>
 #ifdef __unix
+#include <unistd.h>
 #include <sys/time.h>
 #else
-#include <time_compat.h>
+#include <processlib/win/unistd.h>
+#include <processlib/win/time_compat.h>
 #endif
 using namespace lima;
 using namespace std;
@@ -157,7 +158,7 @@ void HwBufferSave::writeEdfHeader( const HwFrameInfoType& finfo )
 	long rem = len % EDF_HEADER_LEN;
 	if (rem > 0)
 		len += EDF_HEADER_LEN - rem;
-	p += snprintf(p, sizeof(buffer) - (p - buffer), "%*s}\n", len - (l + 2), "");
+	p += snprintf(p, sizeof(buffer) - (p - buffer), "%*s}\n", int(len - (l + 2)), "");
 	len = long(p - buffer);
 
 	m_fout->write(buffer, len);

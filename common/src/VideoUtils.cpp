@@ -151,14 +151,14 @@ inline void _bayer_bg_2_yuv(const xClass* bayer0,xClass* luma,
 inline void _yuv422packed_2_yuv(const unsigned char *data,unsigned char *luma,
 			int column,int row)
 {
-  // format 4 bytes for 2 pixels U and V common for 2pixels: |U0|Y0|V0|Y1|  |U2|Y2|V2|Y3|
+  // Format is 4 bytes for 2 pixels U and V common for 2 pixels: |U|Y0|V|Y1|  |U|Y2|V|Y3|
   // so Y (luma) is every 2 bytes
   long nbIter = column * row /2;
   --nbIter;
-  for(const unsigned char *src = data+1; nbIter; --nbIter, src += 4, luma+=2)
+  for(; nbIter; --nbIter, data += 4, luma+=2)
     {
-      luma[0] = src[0];
-      luma[1] = src[2];
+      luma[0] = data[1];
+      luma[1] = data[3];
     }
 }
 
@@ -166,20 +166,21 @@ void lima::data2Image(Data &aData,VideoImage &anImage)
 {
   if(!aData.empty())
     {
+      VideoMode new_mode;
       switch(aData.type)
 	{
 	case Data::UINT8:
 	case Data::INT8:
-	  anImage.mode = Y8;break;
+	  new_mode = Y8;break;
 	case Data::UINT16:
 	case Data::INT16:
-	  anImage.mode = Y16;break;
+	  new_mode = Y16;break;
 	case Data::UINT32:
 	case Data::INT32:
-	  anImage.mode = Y32;break;
+	  new_mode = Y32;break;
 	case Data::UINT64:
 	case Data::INT64:
-	  anImage.mode = Y64;break;
+	  new_mode = Y64;break;
 	case Data::FLOAT:
 	case Data::DOUBLE:
 	default:
@@ -187,6 +188,7 @@ void lima::data2Image(Data &aData,VideoImage &anImage)
 	}
       anImage.alloc(aData.size());
       memcpy(anImage.buffer,aData.data(),aData.size());
+      anImage.mode = new_mode;
       anImage.width = aData.dimensions[0];
       anImage.height = aData.dimensions[1];
       anImage.frameNumber = aData.frameNumber;

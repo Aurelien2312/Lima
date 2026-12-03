@@ -41,24 +41,27 @@ class LIMACORE_API CtSwBinRoiFlip {
     public:
 	friend std::ostream& operator<<(std::ostream &os,const CtSwBinRoiFlip &binroi);
 
-	CtSwBinRoiFlip(Size& size);
-	CtSwBinRoiFlip(Size& size, const Bin& bin, const Roi& roi,
-		       const Flip& flip, RotationMode rotation);
+	CtSwBinRoiFlip(const Size& size);
+	CtSwBinRoiFlip(const Size& size, const Bin& bin, const Roi& roi,
+		       const Flip& flip, RotationMode rotation, BinMode bin_mode);
 	~CtSwBinRoiFlip();
 
 	void setMaxSize(Size& size);
 	void setBin(const Bin& bin);
+	void setBinMode(BinMode);
 	void setRoi(const Roi& roi);
 	void setFlip(const Flip& flip);
 	void setRotation(RotationMode);
 
 	void resetBin();
+	void resetBinMode();
 	void resetRoi();
 	void resetFlip();
 	void resetRotation();
 	void reset();
 
 	const Bin& 	getBin() 	const {return m_bin;}
+	BinMode 	getBinMode() 	const {return m_bin_mode;}
 	const Roi& 	getRoi() 	const {return m_roi;}
 	const Size& 	getSize()	const;
 	const Flip& 	getFlip() 	const {return m_flip;}
@@ -70,7 +73,8 @@ class LIMACORE_API CtSwBinRoiFlip {
 	Size		m_max_size;
 	mutable Size	m_size;
 	Bin		m_bin;
-	Roi		m_roi, m_max_roi;
+	BinMode m_bin_mode;
+	Roi		m_roi;
 	Flip    	m_flip;
 	RotationMode 	m_rotation;
 };
@@ -79,6 +83,8 @@ class LIMACORE_API CtSwBinRoiFlip {
 class LIMACORE_API CtHwBinRoiFlip {
 	DEB_CLASS_NAMESPC(DebModControl,"Hardware BinRoiFlip","Control");
     public:
+	friend std::ostream& operator<<(std::ostream &os,const CtHwBinRoiFlip &binroi);
+
 	CtHwBinRoiFlip(HwInterface *hw, CtSwBinRoiFlip *sw_bin_roi_flip, Size& size);
 	~CtHwBinRoiFlip();
 
@@ -130,7 +136,7 @@ class LIMACORE_API CtMaxImageSizeCB : public HwMaxImageSizeCallback
 	CtImage *m_ct;
 };
 
-	
+/// Control image processing settings such as ROI, binning and rotation
 class LIMACORE_API CtImage {
 	friend class CtControl;
 	DEB_CLASS_NAMESPC(DebModControl,"Image","Control");
@@ -155,8 +161,8 @@ class LIMACORE_API CtImage {
 	void getImageDim(FrameDim& dim) const;
 
 	// --- soft
-	void getSoft(CtSwBinRoiFlip *& soft) const;
-	void getHard(CtHwBinRoiFlip *& hard) const;
+	CtSwBinRoiFlip* getSoft() const;
+	CtHwBinRoiFlip* getHard() const;
 
 	// --- wizard
 	void setMode(ImageOpMode mode);
@@ -164,17 +170,20 @@ class LIMACORE_API CtImage {
 
 	void setRoi(Roi& roi);
 	void setBin(Bin& bin);
+	void setBinMode(BinMode bin_mode);
 	void setFlip(Flip &flip);
 	void setRotation(RotationMode rotation);
 
 	void resetRoi();
 	void resetBin();
+	void resetBinMode();
 	void resetFlip();
 	void resetRotation();
 
 	// --- effective
 	void getRoi(Roi& roi) const;
 	void getBin(Bin& bin) const;
+	void getBinMode(BinMode &bin_mode) const;
 	void getFlip(Flip &flip) const;
 	void getRotation(RotationMode &rotation) const;
 
@@ -188,7 +197,8 @@ class LIMACORE_API CtImage {
 	void _setMaxImage(const Size &size, ImageType type);
 	void _setHSRoi(const Roi &roi);
 	void _completeWithSoftRoi(Roi roi_set,Roi hw_roi);
-	void _setHSBin(const Bin &bin);
+	void _setBin(Bin &bin, BinMode bin_mode);
+	void _setHSBin(const Bin &bin, BinMode bin_mode);
 	void _setHSFlip(const Flip &flip);
 	void _resetFlip();
 
@@ -209,7 +219,7 @@ class LIMACORE_API CtImage {
 	ImageOpMode		m_mode;
 	bool			m_monitor_mode;
 };
- 
+
 inline std::ostream& operator<<(std::ostream& os,const CtSwBinRoiFlip &binroi)
 {
 	os << "<"
@@ -217,7 +227,26 @@ inline std::ostream& operator<<(std::ostream& os,const CtSwBinRoiFlip &binroi)
 	   << "m_size=" << binroi.m_size << ", "
 	   << "m_bin=" << binroi.m_bin << ", "
 	   << "m_roi=" << binroi.m_roi << ", "
-	   << "m_max_roi=" << binroi.m_max_roi << ","
+	   << "m_flip=" << binroi.m_flip
+	   << ">";
+	return os;
+}
+inline std::ostream& operator<<(std::ostream& os,const CtHwBinRoiFlip &binroi)
+{
+	os << "<"
+	   << "m_hw_bin=" << binroi.m_hw_bin << ", "
+	   << "m_hw_roi=" << binroi.m_hw_roi << ", "
+	   << "m_hw_flip=" << binroi.m_hw_flip << ", "
+	   << "m_sw_bin_roi_flip=" << binroi.m_sw_bin_roi_flip << ", "
+	   << "m_has_bin=" << binroi.m_has_bin << ", "
+	   << "m_has_roi=" << binroi.m_has_roi << ", "
+	   << "m_has_flip=" << binroi.m_has_flip << ", "
+	   << "m_max_size=" << binroi.m_max_size << ", "
+	   << "m_size=" << binroi.m_size << ", "
+	   << "m_bin=" << binroi.m_bin << ", "
+	   << "m_set_roi=" << binroi.m_set_roi << ", "
+	   << "m_real_roi=" << binroi.m_real_roi << ", "
+	   << "m_max_roi=" << binroi.m_max_roi << ", "
 	   << "m_flip=" << binroi.m_flip
 	   << ">";
 	return os;

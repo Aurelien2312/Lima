@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -29,6 +29,10 @@ using namespace lima;
 	BufferAllocMgr();
 	virtual ~BufferAllocMgr();
 
+	virtual void setAllocParameters(const BufferHelper::Parameters& alloc_params);
+	virtual void getAllocParameters(      BufferHelper::Parameters& alloc_params /Out/);
+	virtual void prepareAlloc(int nb_buffers, const FrameDim& frame_dim);
+
 	virtual int getMaxNbBuffers(const FrameDim& frame_dim) = 0;
 	virtual void allocBuffers(int nb_buffers, 
 				  const FrameDim& frame_dim) = 0;
@@ -40,6 +44,9 @@ using namespace lima;
 
 	virtual void clearBuffer(int buffer_nb);
 	virtual void clearAllBuffers();
+
+ private:
+	BufferAllocMgr(const BufferAllocMgr& o);
 };
 
 class SoftBufferAllocMgr : BufferAllocMgr
@@ -51,6 +58,10 @@ using namespace lima;
  public:
 	SoftBufferAllocMgr();
 	virtual ~SoftBufferAllocMgr();
+
+	virtual void setAllocParameters(const BufferHelper::Parameters& alloc_params);
+	virtual void getAllocParameters(      BufferHelper::Parameters& alloc_params /Out/);
+	virtual void prepareAlloc(int nb_buffers, const FrameDim& frame_dim);
 
 	virtual int getMaxNbBuffers(const FrameDim& frame_dim);
 	virtual void allocBuffers(int nb_buffers, 
@@ -126,11 +137,15 @@ using namespace lima;
 	virtual void getNbConcatFrames(int& nb_concat_frames);
 	virtual void releaseBuffers();
 
-	virtual void* getFrameBufferPtr(int frame_nb);
+	virtual void *getFrameBufferPtr(int frame_nb);
 	virtual void *getBufferPtr(int buffer_nb, int concat_frame_nb);
+	int getFrameBufferNb(void *ptr);
 
 	virtual void clearBuffer(int buffer_nb);
 	virtual void clearAllBuffers();
+
+	void setKeepSidebandData(bool  keep_sideband_data);
+	void getKeepSidebandData(bool& keep_sideband_data /Out/);
 
 	virtual void getFrameInfo(int acq_frame_nb, HwFrameInfoType& info /Out/);
 
@@ -138,6 +153,60 @@ using namespace lima;
 
  protected:
 	virtual void setFrameCallbackActive(bool cb_active);
+ public:
+        void copy_data(int frame_nb, SIP_PYOBJECT arr);
+%MethodCode
+       PyArrayObject *tmpObject = (PyArrayObject *) PyArray_ContiguousFromObject(a1, NPY_NOTYPE,
+						                    0, 0);
+	if(tmpObject)
+	{
+	  int nbDim = PyArray_NDIM(tmpObject);
+  	  if(nbDim == 2)
+	  {
+ 	    ImageType image_type;
+    	    switch(PyArray_TYPE(tmpObject))
+    	    {
+	      case NPY_BYTE:	image_type = Bpp8S;  	break;
+    	      case NPY_UBYTE:  	image_type = Bpp8;  	break;
+    	      case NPY_SHORT:	image_type = Bpp16S; 	break;
+    	      case NPY_USHORT: 	image_type = Bpp16; 	break;
+    	      case NPY_INT32:	image_type = Bpp32S; 	break;
+              case NPY_UINT32: 	image_type = Bpp32; 	break;
+    	      default:
+		goto clean;
+            }
+
+	    FrameDim tmpFrameDim(PyArray_DIM(tmpObject,1),
+			   PyArray_DIM(tmpObject,0),
+			   image_type);
+            if (tmpFrameDim.getMemSize() > sipCpp->getFrameDim().getMemSize())
+	    {
+              PyErr_SetString(PyExc_ValueError, "Frame size cannot be bigger than the allocated buffer frame size");
+	      sipIsErr = 1;
+	    }
+	    else
+	    {
+	      void *frame_ptr = NULL;
+	      frame_ptr = sipCpp->getFrameBufferPtr(a0);
+	      if (!frame_ptr)
+	      {
+	        sipIsErr = 1;
+	      }
+	      else
+	      {
+	        memcpy(frame_ptr,PyArray_DATA(tmpObject),tmpFrameDim.getMemSize());
+              }
+	    }
+          }
+	clean:
+	   Py_DECREF(tmpObject);
+	}
+	else
+	{
+	  sipIsErr = 1;
+	}
+%End
+
 };
 
 class BufferCtrlMgr
@@ -178,4 +247,46 @@ using namespace lima;
 
 	BufferCbMgr& getAcqBufferMgr();
 	AcqMode getAcqMode();
+};
+
+
+class SoftBufferCtrlObj : public HwBufferCtrlObj
+{
+%TypeHeaderCode
+#include "lima/HwBufferMgr.h"
+using namespace lima;
+%End
+ public:
+	SoftBufferCtrlObj();
+
+	virtual void setAllocParameters(const BufferHelper::Parameters& alloc_params);
+	virtual void getAllocParameters(      BufferHelper::Parameters& alloc_params /Out/);
+	virtual void setFrameDim(const FrameDim& frame_dim);
+	virtual void getFrameDim(FrameDim& frame_dim /Out/);
+
+	virtual void prepareAlloc(int nb_buffers);
+
+	virtual void setNbBuffers(int  nb_buffers);
+	virtual void getNbBuffers(int& nb_buffers /Out/);
+
+	virtual void setNbConcatFrames(int nb_concat_frames);
+	virtual void getNbConcatFrames(int& nb_concat_frames /Out/);
+
+	virtual void getMaxNbBuffers(int& max_nb_buffers /Out/);
+
+	virtual void *getBufferPtr(int buffer_nb, int concat_frame_nb = 0);
+	virtual void *getFramePtr(int acq_frame_nb);
+
+	virtual void getStartTimestamp(Timestamp& start_ts /Out/);
+	virtual void getFrameInfo(int acq_frame_nb, HwFrameInfoType& info /Out/);
+
+	virtual void   registerFrameCallback(HwFrameCallback& frame_cb);
+	virtual void unregisterFrameCallback(HwFrameCallback& frame_cb);
+
+	StdBufferCbMgr&  getBuffer();
+
+	int getNbAcquiredFrames();
+
+ private:
+	SoftBufferCtrlObj(const SoftBufferCtrlObj& o);
 };

@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -34,21 +34,13 @@ for(int i = 0;i < PyList_Size(sipPy);++i)
 {
   PyObject *itemPt = PyList_GetItem(sipPy,i);
   int state;
-#if (SIP_VERSION > 0x040800)
   HwCap *hwCapPt = (HwCap*)sipConvertToType(itemPt,sipType_HwCap, sipTransferObj,SIP_NOT_NONE, &state,sipIsErr);
-#else
-  HwCap *hwCapPt = (HwCap*)sipConvertToInstance(itemPt,sipClass_HwCap, sipTransferObj,SIP_NOT_NONE, &state,sipIsErr);
-#endif
   if(!*sipIsErr)
   {
     if(hwCapPt)
       (*sipCppPtr)->operator[](i) = HwCap(*hwCapPt);
   }
-#if (SIP_VERSION >= 0x040800)
   sipReleaseType(hwCapPt,sipType_HwCap,state);
-#else
-  sipReleaseInstance(hwCapPt,sipClass_HwCap,state);
-#endif
 }
 return sipGetState(sipTransferObj);
 %End
@@ -60,7 +52,7 @@ int aPos = 0;
 for(std::vector<HwCap>::iterator i = sipCpp->begin();
     i != sipCpp->end();++i,++aPos)
 {
-  PyObject *aHwCap = sipConvertFromInstance(&(*i),sipClass_HwCap,NULL); 
+  PyObject *aHwCap = sipConvertFromType(&(*i),sipType_HwCap,NULL);
   PyList_SET_ITEM(returnList,aPos,aHwCap);
   Py_DECREF(aHwCap);
 }
@@ -73,12 +65,51 @@ class HwInterface
 %TypeHeaderCode
 #include "lima/HwCap.h"
 #include "lima/HwInterface.h"
-#include <LimaConvertor.h>
+
+#define LIMA_HWCAP_TO_SIP_CTRLOBJ_HEAD(cppHwCap)			\
+  switch(cppHwCap->getType())						\
+  {
+
+#define LIMA_HWCAP_TO_SIP_CTRLOBJ_CASE(cppHwCap, aCap, cppClass)        \
+  case HwCap::aCap:							\
+  {									\
+    cppClass *aCtrlObjPtr = NULL;					\
+    if (cppHwCap->getCtrlObj(aCtrlObjPtr))				\
+      sipRes = sipConvertFromType(aCtrlObjPtr, sipFindType(#cppClass), NULL);	\
+    break;								\
+  }
+
+
+#define LIMA_HWCAP_TO_SIP_CTRLOBJ_TAIL(cppHwCap)			\
+  default:								\
+    std::cerr << "HwCap getCtrlObj : sip wrapping Type -> "		\
+              << cppHwCap->getType() << " not yet managed"		\
+	      << std::endl;						\
+    break;								\
+  }
+
+#define LIMA_HWCAP_TO_SIP_HW_CTRLOBJ_CASE(cppHwCap, aCap)		\
+  LIMA_HWCAP_TO_SIP_CTRLOBJ_CASE(cppHwCap, aCap, Hw##aCap##CtrlObj)
+
+#define LIMA_CONVERT_HWCAP_TO_SIP_CTRLOBJ(cppHwCap, macDomain)		\
+do {									\
+  LIMA_HWCAP_TO_SIP_CTRLOBJ_HEAD(cppHwCap)				\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, DetInfo)	\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Buffer)	\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Sync)		\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Bin)		\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Roi)		\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Flip)		\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Shutter)	\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Event)		\
+  LIMA_HWCAP_TO_SIP_CTRLOBJ_TAIL(cppHwCap)				\
+} while (0)
+
 using namespace lima;
-%End  
+%End
  public:
         struct StatusType {
-	  enum Basic {Ready,Exposure,Readout,Latency,Config};
+	  enum Basic {Fault,Ready,Exposure,Readout,Latency,Config};
 	  void set(Basic);
 		AcqStatus acq;
 		DetStatus det;
@@ -117,7 +148,7 @@ using namespace lima;
 	virtual void getStatus(StatusType& status /Out/) = 0;
 	virtual int getNbAcquiredFrames();
 	virtual int getNbHwAcquiredFrames() = 0;
-	
+
 	virtual bool firstProcessingInPlace() const ;
 
 };

@@ -47,14 +47,14 @@ class LIMACORE_API MutexAttr
 	};
 
 	MutexAttr(Type type = Recursive);
-	MutexAttr(const MutexAttr& mutex_attr);
 	~MutexAttr();
 
 	void setType(Type type);
 	Type getType() const;
 
-	MutexAttr& operator =(Type type);
-	MutexAttr& operator =(const MutexAttr& mutex_attr);
+	// Non-copiable
+	MutexAttr(const MutexAttr& rhs) = delete;
+	MutexAttr& operator =(const MutexAttr& rhs) = delete;
 
  private:
 	void destroy();
@@ -67,19 +67,20 @@ class LIMACORE_API MutexAttr
 class LIMACORE_API Mutex
 {
  public:
-	Mutex(MutexAttr mutex_attr = MutexAttr::Recursive);
+	Mutex(MutexAttr::Type type = MutexAttr::Recursive);
 	~Mutex();
 
 	void lock();
 	void unlock();
 	bool tryLock();
 
-	MutexAttr getAttr();
+	// Non-copiable
+	Mutex(const Mutex& rhs) = delete;
+	Mutex& operator =(const Mutex& rhs) = delete;
 
  private:
 	friend class Cond;
 
-	MutexAttr m_mutex_attr;
 	pthread_mutex_t m_mutex;
 };
 
@@ -99,9 +100,89 @@ class LIMACORE_API Cond
 	bool wait(double timeout = -1.);
 	void signal();
 	void broadcast();
+
+	// Non-copiable
+	Cond(const Cond& rhs) = delete;
+	Cond& operator =(const Cond& rhs) = delete;
+
  private:
 	pthread_cond_t m_cond;
 	Mutex	       m_mutex;
+};
+
+
+class LIMACORE_API ReadWriteLock
+{
+ public:
+	class ReadGuard
+	{
+	public:
+		ReadGuard(ReadWriteLock& lock) : m_lock(lock)
+		{ m_lock._waitAndGet(ReadLock); }
+
+		ReadGuard(const ReadGuard& o) = delete;
+		ReadGuard& operator =(const ReadGuard& o) = delete;
+
+		~ReadGuard()
+		{ m_lock._release(); }
+
+	private:
+		ReadWriteLock& m_lock;
+	};
+
+	class WriteGuard
+	{
+	public:
+		WriteGuard(ReadWriteLock& lock) : m_lock(lock)
+		{ m_lock._waitAndGet(WriteLock); }
+
+		WriteGuard(const WriteGuard& o) = delete;
+		WriteGuard& operator =(const WriteGuard& o) = delete;
+
+		~WriteGuard()
+		{ m_lock._release(); }
+
+	private:
+		ReadWriteLock& m_lock;
+	};
+
+	ReadWriteLock() : m_usage(Free), m_readers(0)
+	{}
+
+ private:
+	friend class ReadGuard;
+	friend class WriteGuard;
+
+	enum Usage { Free, ReadLock, WriteLock };
+
+	void _waitAndGet(Usage requested_usage)
+	{
+		const bool req_write_lock = (requested_usage == WriteLock);
+		
+		AutoMutex l(m_cond.mutex());
+		// While the lock is taken for writing or the lock is taken
+		// for reading and we want to take it for writing
+		while ((m_usage == WriteLock)
+		       || ((m_usage == ReadLock) && req_write_lock))
+			// Wait for availability
+			m_cond.wait();
+		m_usage = requested_usage;
+		if (m_usage == ReadLock)
+			++m_readers;
+	}
+
+	void _release()
+	{
+		AutoMutex l(m_cond.mutex());
+		if ((m_usage == WriteLock) || (--m_readers == 0)) {
+			m_usage = Free;
+			m_cond.broadcast();
+		}
+	}
+
+	Cond m_cond;
+	Usage m_usage;
+	int m_readers;
 };
 
 
@@ -122,6 +203,10 @@ class LIMACORE_API Thread
 
 	pid_t getThreadID();
 
+	// Non-copiable
+	Thread(const Thread& rhs) = delete;
+	Thread& operator =(const Thread& rhs) = delete;
+
  protected:
 	class LIMACORE_API ExceptionCleanUp
 	{
@@ -140,6 +225,8 @@ class LIMACORE_API Thread
 
  private:
 	friend class ExceptionCleanUp;
+
+	bool isJoinable();
 
 	static void *staticThreadFunction(void *data);
 
@@ -200,12 +287,15 @@ class LIMACORE_API CmdThread
 	int m_status;
 
 	//No need to have dll-interface for private variables
+#if defined(_WIN32)
 #pragma warning( push )  
-#pragma warning( disable : 4251 ) 
+#pragma warning( disable : 4251 )
+#endif 
 	std::bitset<16> m_status_history;
 	std::queue<int> m_cmd;
+#if defined(_WIN32)
 #pragma warning( pop ) 
-
+#endif
 	mutable Cond m_cond;
 	AuxThread m_thread;
 };

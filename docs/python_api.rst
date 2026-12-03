@@ -12,40 +12,40 @@ Let's start with a simple example of an image acquisition function using the sim
 
 .. code-block:: python
 
-  from Lima import Core
-  from Lima import Simulator
+  from lima import core
+  from lima import simulator
   import time
 
 
   def test_mode_generator(cam, nb_frames_prefetched=0):
       if nb_frames_prefetched:
-          cam.setMode(Simulator.Camera.MODE_GENERATOR_PREFETCH)
+          cam.setMode(simulator.Camera.MODE_GENERATOR_PREFETCH)
           fb = cam.getFrameGetter()
           fb.setNbPrefetchedFrames(nb_frames_prefetched)
           test = fb.getNbPrefetchedFrames()
       else:
-          cam.setMode(Simulator.Camera.MODE_GENERATOR)
+          cam.setMode(simulator.Camera.MODE_GENERATOR)
           fb = cam.getFrameGetter()
 
       # Add a peak
-      p1 = Simulator.GaussPeak(10, 10, 23, 1000) # peak at 10,10 fwhm=23 and max=1000
+      p1 = simulator.GaussPeak(10, 10, 23, 1000) # peak at 10,10 fwhm=23 and max=1000
       fb.setPeaks([p1])
 
 
   def test_mode_loader(cam, nb_frames_prefetched=0):
       if nb_frames_prefetched:
-          cam.setMode(Simulator.Camera.MODE_LOADER_PREFETCH)
+          cam.setMode(simulator.Camera.MODE_LOADER_PREFETCH)
           fb = cam.getFrameGetter()
           fb.setNbPrefetchedFrames(nb_frames_prefetched)
           test = fb.getNbPrefetchedFrames()
       else:
-          cam.setMode(Simulator.Camera.MODE_LOADER)
+          cam.setMode(simulator.Camera.MODE_LOADER)
           fb = cam.getFrameGetter()
 
       # Set file pattern
       fb.setFilePattern(b'input\\test_*.edf')
 
-  cam = Simulator.Camera()
+  cam = simulator.Camera()
 
   #test_mode_generator(cam)
   #test_mode_generator(cam, 10)
@@ -53,10 +53,10 @@ Let's start with a simple example of an image acquisition function using the sim
   test_mode_loader(cam, 100)
 
   # Get the hardware interface
-  hwint = Simulator.Interface(cam)
+  hwint = simulator.Interface(cam)
 
   # Get the control interface
-  control = Core.CtControl(hwint)
+  control = core.CtControl(hwint)
 
   # Get the acquisition control
   acq = control.acquisition()
@@ -68,8 +68,8 @@ Let's start with a simple example of an image acquisition function using the sim
   pars.directory = b'output'
   pars.prefix = b'testsimul_'
   pars.suffix = b'.edf'
-  pars.fileFormat = Core.CtSaving.EDF
-  pars.savingMode = Core.CtSaving.AutoFrame
+  pars.fileFormat = core.CtSaving.EDF
+  pars.savingMode = core.CtSaving.AutoFrame
   saving.setParameters(pars)
 
   acq = control.acquisition()
@@ -92,3 +92,39 @@ Let's start with a simple example of an image acquisition function using the sim
 
   # read the first image
   im0 = control.ReadImage(0)
+
+HDF5 JPEG 2000 saving
+`````````````````````
+
+When Lima is built with ``LIMA_ENABLE_HDF5`` and ``LIMA_ENABLE_HDF5_JP2K``, the
+``HDF5JP2K`` saving format stores each HDF5 chunk as a JPEG 2000 codestream.
+The default compression ratio is ``10.0`` and the default encoder is OpenJPH.
+
+.. code-block:: python
+
+  saving = control.saving()
+
+  saving.setDirectory(b"output")
+  saving.setPrefix(b"jp2k_")
+  saving.setFormat(core.CtSaving.FileFormat.HDF5JP2K)
+  saving.setFormatSuffix()
+  saving.setSavingMode(core.CtSaving.SavingMode.AutoFrame)
+
+  # Optional: change the target lossy compression ratio.
+  saving.setJp2kCompressionRatio(10.0)
+
+  # Optional: select Kakadu when Lima was built with LIMA_ENABLE_KAKADU_JP2K.
+  saving.setJp2kCompressionCodec(
+      core.CtSaving.Jp2kCompressionCodec.JP2KKakadu
+  )
+
+OpenJPH remains available explicitly:
+
+.. code-block:: python
+
+  saving.setJp2kCompressionCodec(
+      core.CtSaving.Jp2kCompressionCodec.JP2KOpenJPH
+  )
+
+Reading these files from an external process requires the matching HDF5 filter
+plugin to be available to HDF5, for example through ``HDF5_PLUGIN_PATH``.

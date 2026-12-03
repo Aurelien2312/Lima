@@ -4,14 +4,14 @@ import time
 import numpy as np
 import gc
 
-from Lima import Core, Simulator
+from lima import core, simulator
 
 class TestBufferAlloc:
 
   @staticmethod
   def get_simu_hw_inter():
-    cam = Simulator.Camera()
-    hw_inter = Simulator.Interface(cam)
+    cam = simulator.Camera()
+    hw_inter = simulator.Interface(cam)
     return hw_inter, cam
 
   @staticmethod
@@ -33,7 +33,7 @@ class TestBufferAlloc:
     self.config = config
 
     if self.use_control():
-      self.ct = Core.CtControl(self.hw_inter)
+      self.ct = core.CtControl(self.hw_inter)
       self.acq = self.ct.acquisition()
       self.acq.setLatencyTime(self.config['readout_time'])
       self.acq.setAcqExpoTime(self.config['exp_time'])
@@ -41,18 +41,18 @@ class TestBufferAlloc:
       image = self.ct.image()
       self.frame_dim = image.getImageDim()
     else:
-      det_info = self.hw_inter.getHwCtrlObj(Core.HwCap.DetInfo)
-      self.frame_dim = Core.FrameDim(det_info.getDetectorImageSize(), 
+      det_info = self.hw_inter.getHwCtrlObj(core.HwCap.DetInfo)
+      self.frame_dim = core.FrameDim(det_info.getDetectorImageSize(), 
                                      det_info.getCurrImageType())
   
-      self.buffer = self.hw_inter.getHwCtrlObj(Core.HwCap.Buffer)
+      self.buffer = self.hw_inter.getHwCtrlObj(core.HwCap.Buffer)
       self.buffer.setFrameDim(self.frame_dim)
 
-      self.sync = self.hw_inter.getHwCtrlObj(Core.HwCap.Sync)
+      self.sync = self.hw_inter.getHwCtrlObj(core.HwCap.Sync)
       self.sync.setLatTime(self.config['readout_time'])
       self.sync.setExpTime(self.config['exp_time'])
 
-    self.max_nb_buffers = int(Core.GetDefMaxNbBuffers(self.frame_dim) * 0.7) / 2
+    self.max_nb_buffers = int(core.GetDefMaxNbBuffers(self.frame_dim) * 0.7) / 2
     self.max_nb_buffers += 1000 - self.max_nb_buffers % 1000
     min_nb_buffers = min(6000, self.max_nb_buffers / 2)
     self.nb_frames_list = range(min_nb_buffers, self.max_nb_buffers + 1, 500)
@@ -63,7 +63,7 @@ class TestBufferAlloc:
     self.nb_warnings = 0
 
     mega_bytes = self.frame_dim.getMemSize() / 1024.0**2
-    print "Frame dim: %s (%s Mbytes)" % (self.frame_dim, mega_bytes)
+    print("Frame dim: %s (%s Mbytes)" % (self.frame_dim, mega_bytes))
 
   def use_control(self):
     return self.config['use_control']
@@ -114,8 +114,8 @@ class TestBufferAlloc:
     over_mem = used_mem > max_mem_gb
     sign = ("!" if over_mem else "*") * 10
     if over_mem or not only_warn:
-      print "%s Used mem %.1f, expected %.1f %s" % \
-          (sign, used_mem, buffer_mem_gb, sign)
+      print("%s Used mem %.1f, expected %.1f %s" % \
+          (sign, used_mem, buffer_mem_gb, sign))
     if over_mem:
       self.nb_warnings += 1
       if self.nb_warnings == self.config['max_nb_warnings']:
@@ -129,7 +129,7 @@ class TestBufferAlloc:
   def test_buffers(self, nb_frames_list):
     for self.nb_frames in nb_frames_list:
       sync_nb_frames = self.nb_frames
-      print "Starting %s" % self.nb_frames
+      print("Starting %s" % self.nb_frames)
       if self.use_control():
         self.acq.setAcqNbFrames(self.nb_frames)
         self.ct.prepareAcq()
@@ -141,14 +141,14 @@ class TestBufferAlloc:
         self.hw_inter.startAcq()
       self.check_mem(False)
       t0 = time.time()
-      while self.acq_status() == Core.AcqRunning:
+      while self.acq_status() == core.AcqStatus.AcqRunning:
         time.sleep(0.1)
         if time.time() - t0 > self.config['acq_time']:
           if self.use_control():
             self.ct.stopAcq()
           else:
             self.hw_inter.stopAcq()  
-      print "Finished!"
+      print("Finished!")
     self.end = True
 
   def test_threads(self, nb_frames_list):
@@ -176,11 +176,13 @@ class TestBufferAlloc:
     else:
       self.test_buffers(self.nb_frames_list)
 
+
 def main():
   config = TestBufferAlloc.get_default_config()
   hw_inter, deps = TestBufferAlloc.get_simu_hw_inter()
   test = TestBufferAlloc(hw_inter, deps, config)
   test.run()
+
 
 if __name__ == '__main__':
   main()

@@ -25,8 +25,9 @@
 #include "lima/LimaCompatibility.h"
 #include "lima/HwFrameCallback.h"
 #include "lima/HwBufferCtrlObj.h"
-#include "lima/MemUtils.h"
+#include "lima/BufferHelper.h"
 
+#include <memory>
 #include <vector>
 #include <set>
 
@@ -45,8 +46,19 @@ class LIMACORE_API BufferAllocMgr
 	DEB_CLASS(DebModHardware, "BufferAllocMgr");
 
  public:
+	typedef BufferHelper::Parameters AllocParameters;
+
 	BufferAllocMgr();
 	virtual ~BufferAllocMgr();
+
+	// BufferAllocMgr are **not** copy-constructible nor copy-assignable.
+	BufferAllocMgr(const BufferAllocMgr&) = delete;
+	BufferAllocMgr& operator=(const BufferAllocMgr&) = delete;
+
+	virtual void setAllocParameters(const AllocParameters& alloc_params);
+	virtual void getAllocParameters(      AllocParameters& alloc_params);
+
+	virtual void prepareAlloc(int nb_buffers, const FrameDim& frame_dim);
 
 	virtual int getMaxNbBuffers(const FrameDim& frame_dim) = 0;
 	virtual void allocBuffers(int nb_buffers, 
@@ -77,23 +89,57 @@ class LIMACORE_API SoftBufferAllocMgr : public BufferAllocMgr
 	SoftBufferAllocMgr();
 	virtual ~SoftBufferAllocMgr();
 
+	virtual void setAllocParameters(const AllocParameters& alloc_params);
+	virtual void getAllocParameters(      AllocParameters& alloc_params);
+
+	virtual void prepareAlloc(int nb_buffers, const FrameDim& frame_dim);
+	
 	virtual int getMaxNbBuffers(const FrameDim& frame_dim);
-	virtual void allocBuffers(int nb_buffers, 
-				  const FrameDim& frame_dim);
+	virtual void allocBuffers(int nb_buffers, const FrameDim& frame_dim) override;
 	virtual const FrameDim& getFrameDim();
 	virtual void getNbBuffers(int& nb_buffers);
 	virtual void releaseBuffers();
 
 	virtual void *getBufferPtr(int buffer_nb);
-	
- private:
-	typedef std::vector<MemBuffer *> BufferList;
+
+ protected:
+	typedef std::vector<std::shared_ptr<void>> BufferList;
 	typedef BufferList::const_reverse_iterator BufferListCRIt;
 
+	class DefAllocChangeCb;
+	friend class DefAllocChangeCb;
+	void onDefaultAllocatorChange(Allocator::Ref prev_alloc,
+				      Allocator::Ref new_alloc);
+
 	FrameDim m_frame_dim;
+	BufferHelper m_buffer_helper;
 	BufferList m_buffer_list;
+	AutoPtr<DefAllocChangeCb> m_def_alloc_change_cb;
 };
 
+
+#ifdef LIMA_USE_NUMA
+
+/// A SoftBufferAllocMgr that manages buffers with NUMA allocators
+class LIMACORE_API NumaSoftBufferAllocMgr : public SoftBufferAllocMgr
+{
+	DEB_CLASS(DebModHardware, "NumaSoftBufferAllocMgr");
+
+ public:
+	NumaSoftBufferAllocMgr();
+	virtual ~NumaSoftBufferAllocMgr();
+
+	void setCPUAffinityMask(const CPUMask& mask);
+
+ protected:
+	void setAllocator(Allocator::Ref allocator);
+	Allocator::Ref getAllocator();
+
+	NumaAllocator *getNumaAllocator()
+	{ return dynamic_cast<NumaAllocator *>(getAllocator().get()); }
+};
+
+#endif //LIMA_USE_NUMA
 
 /*******************************************************************
  * \class BufferCbMgr
@@ -177,11 +223,15 @@ class LIMACORE_API StdBufferCbMgr : public BufferCbMgr
 	virtual void getNbConcatFrames(int& nb_concat_frames);
 	virtual void releaseBuffers();
 
-	virtual void* getFrameBufferPtr(int frame_nb);
+	virtual void *getFrameBufferPtr(int frame_nb);
 	virtual void *getBufferPtr(int buffer_nb, int concat_frame_nb);
+	int getFrameBufferNb(void *ptr);
 
 	virtual void clearBuffer(int buffer_nb);
 	virtual void clearAllBuffers();
+
+	void setKeepSidebandData(bool  keep_sideband_data);
+	void getKeepSidebandData(bool& keep_sideband_data);
 
 	virtual void getFrameInfo(int acq_frame_nb, HwFrameInfoType& info);
 
@@ -192,11 +242,14 @@ class LIMACORE_API StdBufferCbMgr : public BufferCbMgr
 	
  private:
 	typedef std::vector<HwFrameInfoType> FrameInfoList;
+	typedef std::map<void *, int> FrameNbMap;
 
 	BufferAllocMgr *m_alloc_mgr;
 	FrameDim m_frame_dim;			  
 	int m_nb_concat_frames;
 	FrameInfoList m_info_list;
+	FrameNbMap m_frame_nb_map;
+	bool m_keep_sideband_data;
 	bool m_fcb_act;
 };
 
@@ -274,17 +327,24 @@ class LIMACORE_API BufferCtrlMgr : public HwFrameCallbackGen
 	bool m_frame_cb_act;
 };
 
-/** @brief this class is a basic software allocation class,
- *  It can be directly provide to the control layer as a HwBufferCtrlObj
- */
+/// This class is a basic HwBufferCtrlObj software allocation implementation,
+/// It can be directly provided to the control layer as a HwBufferCtrlObj.
 class LIMACORE_API SoftBufferCtrlObj : public HwBufferCtrlObj
 {
- public:
-	SoftBufferCtrlObj();
+public:
+	typedef AutoPtr<BufferAllocMgr> BufferAllocMgrPtr;
+
+	SoftBufferCtrlObj(BufferAllocMgrPtr buffer_alloc_mgr = NULL);
+	virtual ~SoftBufferCtrlObj() = default;
+
+	virtual void setAllocParameters(const AllocParameters& alloc_params);
+	virtual void getAllocParameters(      AllocParameters& alloc_params);
 
 	virtual void setFrameDim(const FrameDim& frame_dim);
 	virtual void getFrameDim(FrameDim& frame_dim);
 
+	virtual void prepareAlloc(int nb_buffers);
+	
 	virtual void setNbBuffers(int  nb_buffers);
 	virtual void getNbBuffers(int& nb_buffers);
 
@@ -299,14 +359,14 @@ class LIMACORE_API SoftBufferCtrlObj : public HwBufferCtrlObj
 	virtual void getStartTimestamp(Timestamp& start_ts);
 	virtual void getFrameInfo(int acq_frame_nb, HwFrameInfoType& info);
 
-	virtual void   registerFrameCallback(HwFrameCallback& frame_cb);
+	virtual void registerFrameCallback(HwFrameCallback& frame_cb);
 	virtual void unregisterFrameCallback(HwFrameCallback& frame_cb);
 
-	StdBufferCbMgr&  getBuffer();
+	StdBufferCbMgr& getBuffer();
 
 	int getNbAcquiredFrames();
 
-	class LIMACORE_API Sync : public HwBufferCtrlObj::Callback
+	class LIMACORE_API Sync : public Callback
 	{
 		DEB_CLASS(DebModHardware, "SoftBufferCtrlObj::Sync");
 
@@ -316,37 +376,104 @@ class LIMACORE_API SoftBufferCtrlObj : public HwBufferCtrlObj
 			AVAILABLE,TIMEOUT,INTERRUPTED
 		};
 
+		Sync(SoftBufferCtrlObj& buffer_ctrl_obj, Cond& cond);
 		virtual ~Sync();
 
 		// Important: must be called with the cond.mutex locked!
 		Status wait(int frame_number, double timeout = -1.);
 
 	protected:
-		virtual void map(void *address);
-		virtual void release(void *address);
+		// returns a pointer to internal object that refers to address
+		virtual void *map(void *address);
+		// receives the pointer returned by map
+		virtual void release(void *address_ref);
 		virtual void releaseAll();
 
-	private:
-		typedef std::multiset<void *> BufferList;
+		virtual void realloc();
 
-		Sync(SoftBufferCtrlObj& buffer_ctrl_obj, Cond& cond);
+	private:
+		friend class SoftBufferCtrlObj;
+
+		typedef std::vector<int> UseCountList;
 
 		Cond&			m_cond;
 		SoftBufferCtrlObj& 	m_buffer_ctrl_obj;
-		BufferList		m_buffer_in_use;
+		UseCountList		m_frame_use;
+		int			m_total_used_frames;
 	};
 
-	Sync* getBufferSync(Cond& cond);
+	Sync *getBufferSync(Cond& cond);
     
-	virtual HwBufferCtrlObj::Callback* getBufferCallback();
+	virtual Callback *getBufferCallback();
 
- protected:
-	SoftBufferAllocMgr 		m_buffer_alloc_mgr;
-	StdBufferCbMgr 			m_buffer_cb_mgr;
-	BufferCtrlMgr			m_mgr;
-	int				m_acq_frame_nb;
-	HwBufferCtrlObj::Callback* 	m_buffer_callback;
+protected:
+	BufferAllocMgrPtr	m_buffer_alloc_mgr;
+	StdBufferCbMgr 		m_buffer_cb_mgr;
+	BufferCtrlMgr		m_mgr;
+	int			m_acq_frame_nb;
+	AutoPtr<Sync>	 	m_buffer_callback;
 };
+
+
+#ifdef LIMA_USE_NUMA
+
+/// This class is a NUMA HwBufferCtrlObj software allocation implementation,
+/// It can be directly provided to the control layer as a HwBufferCtrlObj.
+class LIMACORE_API NumaSoftBufferCtrlObj : public SoftBufferCtrlObj
+{
+public:
+	NumaSoftBufferCtrlObj()
+		: SoftBufferCtrlObj(new NumaSoftBufferAllocMgr())
+	{}
+
+	virtual ~NumaSoftBufferCtrlObj() = default;
+
+	void setCPUAffinityMask(CPUMask mask)
+	{
+		NumaSoftBufferAllocMgr *mgr;
+		mgr = static_cast<NumaSoftBufferAllocMgr *>(m_buffer_alloc_mgr.getPtr());
+		mgr->setCPUAffinityMask(mask);
+	}
+};
+
+#endif // LIMA_USE_NUMA
+
+#if !defined(_WIN32)
+class LIMACORE_API MmapFileBufferAllocMgr : public BufferAllocMgr
+{
+  DEB_CLASS(DebModHardware, "MmapFileBufferAllocMgr");
+
+ public:
+  MmapFileBufferAllocMgr(const char* mapped_file);
+  virtual ~MmapFileBufferAllocMgr();
+
+  virtual void setAllocParameters(const AllocParameters& alloc_params) override;
+  virtual void getAllocParameters(AllocParameters& alloc_params) override;
+
+  virtual int getMaxNbBuffers(const FrameDim& frame_dim);
+  virtual void allocBuffers(int nb_buffers, 
+			    const FrameDim& frame_dim);
+  virtual const FrameDim& getFrameDim() {return m_frame_dim;}
+  virtual void getNbBuffers(int& nb_buffers) {nb_buffers = m_nb_buffers;}
+  virtual void releaseBuffers();
+
+  virtual void *getBufferPtr(int buffer_nb);
+
+  virtual void clearBuffer(int buffer_nb);
+  virtual void clearAllBuffers();
+ private:
+  int _calc_frame_mem_size(const FrameDim& frame_dim) const;
+  double _calc_mem_size_percent();
+
+  void*		m_map_mem_base;
+  off_t		m_map_size;
+  off_t         m_use_size;
+  int		m_frame_mem_size;
+  FrameDim	m_frame_dim;
+  int		m_nb_buffers;
+  AllocParameters m_alloc_params;
+};
+#endif // !defined(_WIN32)
 
 } // namespace lima
 

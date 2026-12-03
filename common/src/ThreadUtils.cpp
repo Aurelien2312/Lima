@@ -24,11 +24,12 @@
 #include <errno.h>
 #include <iomanip>
 #ifdef __unix
+#include <unistd.h>
 #include <sys/time.h>
 #else
-#include <time_compat.h>
+#include <processlib/win/unistd.h>
+#include <processlib/win/time_compat.h>
 #endif
-#include <unistd.h>
 
 #if !defined(_WIN32)
 #include <sys/syscall.h>
@@ -36,10 +37,20 @@
 
 using namespace lima;
 
+inline void check_error(int ret, const char *desc)
+{
+	if (ret == 0)
+		return;
+	std::ostringstream os;
+	os << desc << ": " << strerror(ret) << " (" << ret << ")";
+	throw LIMA_COM_EXC(Error, os.str());
+}
+
+
 MutexAttr::MutexAttr(Type type)
 {
-	if (pthread_mutexattr_init(&m_mutex_attr) != 0)
-		throw LIMA_COM_EXC(Error, "Error initializing mutex attr");
+	int ret = pthread_mutexattr_init(&m_mutex_attr);
+	check_error(ret, "Error initializing mutex attr");
 
 	try {
 		setType(type);
@@ -47,11 +58,6 @@ MutexAttr::MutexAttr(Type type)
 		destroy();
 		throw;
 	}
-}
-
-MutexAttr::MutexAttr(const MutexAttr& mutex_attr)
-	: m_mutex_attr(mutex_attr.m_mutex_attr)
-{
 }
 
 MutexAttr::~MutexAttr()
@@ -76,15 +82,15 @@ void MutexAttr::setType(Type type)
 		throw LIMA_COM_EXC(InvalidValue, "Invalid MutexAttr type");
 	}
 
-	if (pthread_mutexattr_settype(&m_mutex_attr, kind) != 0)
-		throw LIMA_COM_EXC(Error, "Error setting mutex attr");
+	int ret = pthread_mutexattr_settype(&m_mutex_attr, kind);
+	check_error(ret, "Error setting mutex attr");
 }
 
 MutexAttr::Type MutexAttr::getType() const
 {
 	int kind;
-	if (pthread_mutexattr_gettype(&m_mutex_attr, &kind) != 0)
-		throw LIMA_COM_EXC(Error, "Error getting mutex attr");
+	int ret = pthread_mutexattr_gettype(&m_mutex_attr, &kind);
+	check_error(ret, "Error getting mutex attr");
 
 	switch (kind) {
 	case PTHREAD_MUTEX_NORMAL:
@@ -98,30 +104,20 @@ MutexAttr::Type MutexAttr::getType() const
 	}
 }
 
-MutexAttr& MutexAttr::operator =(Type type)
-{
-	setType(type);
-	return *this;
-}
-
-MutexAttr& MutexAttr::operator =(const MutexAttr& mutex_attr)
-{
-	m_mutex_attr = mutex_attr.m_mutex_attr;
-	return *this;
-}
-
 void MutexAttr::destroy()
 {
 	pthread_mutexattr_destroy(&m_mutex_attr);
 }
 
 
-Mutex::Mutex(MutexAttr mutex_attr)
-	: m_mutex_attr(mutex_attr)
+Mutex::Mutex(MutexAttr::Type type)
 {
-	pthread_mutexattr_t& attr = m_mutex_attr.m_mutex_attr;
-	if (pthread_mutex_init(&m_mutex, &attr) != 0)
-		throw LIMA_COM_EXC(Error, "Error initializing mutex");
+	MutexAttr attr(type);
+	// After a mutex attributes object has been used to initialize one or more mutexes,
+	// any function affecting the attributes object (including destruction)
+	// shall not affect any previously initialized mutexes.
+	int ret = pthread_mutex_init(&m_mutex, &attr.m_mutex_attr);
+	check_error(ret, "Error initializing mutex");
 }
 
 Mutex::~Mutex()
@@ -131,14 +127,14 @@ Mutex::~Mutex()
 
 void Mutex::lock()
 {
-	if (pthread_mutex_lock(&m_mutex) != 0)
-		throw LIMA_COM_EXC(Error, "Error locking mutex");
+	int ret = pthread_mutex_lock(&m_mutex);
+	check_error(ret, "Error locking mutex");
 }
 
 void Mutex::unlock()
 {
-	if (pthread_mutex_unlock(&m_mutex) != 0)
-		throw LIMA_COM_EXC(Error, "Error unlocking mutex");
+	int ret = pthread_mutex_unlock(&m_mutex);
+	check_error(ret, "Error unlocking mutex");
 }
 
 bool Mutex::tryLock()
@@ -154,16 +150,16 @@ bool Mutex::tryLock()
 	}
 }
 
-MutexAttr Mutex::getAttr()
-{
-	return m_mutex_attr;
-}
+//MutexAttr Mutex::getAttr()
+//{
+//	return m_mutex_attr;
+//}
 
 
 Cond::Cond() : m_mutex(MutexAttr::Normal)
 {
-	if (pthread_cond_init(&m_cond, NULL) != 0)
-		throw LIMA_COM_EXC(Error, "Error initializing condition");
+	int ret = pthread_cond_init(&m_cond, NULL);
+	check_error(ret, "Error initializing condition");
 }
 
 Cond::~Cond()
@@ -184,7 +180,7 @@ bool Cond::wait(double timeout)
       struct timeval now;
       struct timespec waitTimeout;
       gettimeofday(&now,NULL);
-      waitTimeout.tv_sec = now.tv_sec + long(timeout);
+      waitTimeout.tv_sec = now.tv_sec + time_t(timeout);
       waitTimeout.tv_nsec = (now.tv_usec * 1000) + 
 	long((timeout - long(timeout)) * 1e9);
       if(waitTimeout.tv_nsec >= 1000000000L) // Carry
@@ -194,15 +190,15 @@ bool Cond::wait(double timeout)
   else
       retcode = pthread_cond_wait(&m_cond, &m_mutex.m_mutex);
 	
-  if(retcode && retcode != ETIMEDOUT)
-    throw LIMA_COM_EXC(Error, "Error waiting for condition");
+  if(retcode != ETIMEDOUT)
+    check_error(retcode, "Error waiting for condition");
   return !retcode;
 }
 
 void Cond::signal()
 {
-	if (pthread_cond_signal(&m_cond) != 0)
-		throw LIMA_COM_EXC(Error, "Error signaling condition");
+	int ret = pthread_cond_signal(&m_cond);
+	check_error(ret, "Error signaling condition");
 }
 
 void Cond::acquire()
@@ -217,8 +213,8 @@ void Cond::release()
 
 void Cond::broadcast()
 {
-  if (pthread_cond_broadcast(&m_cond) != 0)
-    throw LIMA_COM_EXC(Error, "Error broadcast condition");
+	int ret = pthread_cond_broadcast(&m_cond);
+	check_error(ret, "Error broadcast condition");
 }
 
 pid_t lima::GetThreadID() {
@@ -242,29 +238,52 @@ Thread::ExceptionCleanUp::~ExceptionCleanUp()
 }
 
 Thread::Thread()
+	: m_started(false), m_finished(false),
+	  m_exception_handled(false), m_tid(0)
 {
-	m_started = m_finished = m_exception_handled = false;
-	m_tid = 0;
-	pthread_attr_init(&m_thread_attr);
+	int ret = pthread_attr_init(&m_thread_attr);
+	check_error(ret, "Error initializing thread attr");
 }
 
 Thread::~Thread()
 {
-	if (m_started)
-		join();
-	pthread_attr_destroy(&m_thread_attr);
+	using namespace std;
+
+	try {
+		if (m_started)
+			join();
+
+		int ret = pthread_attr_destroy(&m_thread_attr);
+		check_error(ret, "Error destroying thread attr");
+	} catch (Exception& e) {
+		cerr << "Error destroying thread: " << e << endl;
+	}
 }
 
 void Thread::start()
 {
-	if (m_started)
-		throw LIMA_COM_EXC(Error, "Thread already started");
+	if (!isJoinable())
+		throw LIMA_COM_EXC(NotSupported, "Thread must be joinable");
+	else if (m_started) {
+		if (!m_finished)
+			throw LIMA_COM_EXC(Error, "Thread already started");
+		join();
+	}
 
 	m_finished = false;
-	if (pthread_create(&m_thread, &m_thread_attr, staticThreadFunction, this) != 0)
-		throw LIMA_HW_EXC(Error, "Error creating thread");
+	int ret = pthread_create(&m_thread, &m_thread_attr,
+				 staticThreadFunction, this);
+	check_error(ret, "Error creating thread");
 
 	m_started = true;
+}
+
+bool Thread::isJoinable()
+{
+	int detach_state;
+	int ret = pthread_attr_getdetachstate(&m_thread_attr, &detach_state);
+	check_error(ret, "Error getting thread detach-state");
+	return (detach_state == PTHREAD_CREATE_JOINABLE);
 }
 
 void Thread::join()
@@ -272,8 +291,11 @@ void Thread::join()
 	if (!m_started)
 		throw LIMA_COM_EXC(Error, "Thread not started or joined");
 
-	pthread_join(m_thread, NULL);
+	int ret = pthread_join(m_thread, NULL);
+	check_error(ret, "Error joining thread");
+
 	m_started = false;
+	m_tid = 0;
 }
 
 bool Thread::hasStarted()
@@ -303,7 +325,12 @@ void *Thread::staticThreadFunction(void *data)
 	} catch (...) {
 		if (!thread->m_exception_handled) {
 			ostream& os = cerr;
+#ifdef __unix			
 			long long thread_id = (long long) pthread_self();
+#else
+			pthread_t tid =  pthread_self();
+			long long thread_id = (long long)tid.p;
+#endif
 			std::streamsize w = os.width();
 			os << "***** Thread " 
 			   << setw(8) << hex << thread_id << setw(w) << dec
@@ -420,7 +447,7 @@ void CmdThread::sendCmdIf(int cmd, bool (*if_test)(int,int))
 void CmdThread::doSendCmd(int cmd)
 {
 	if (m_status == Finished)
-		throw LIMA_HW_EXC(Error, "Thread has Finished");
+		throw LIMA_COM_EXC(Error, "Thread has Finished");
 
 	// Assume that we will have a call to waitStatus somewhere after the new command
 	m_status_history.reset();

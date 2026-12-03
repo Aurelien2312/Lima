@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -31,6 +31,8 @@ public:
   enum Stat {DOWN,UP,RISING_EDGE,FALLING_EDGE};
   class Callback
   {
+  public:
+    virtual ~Callback();
   protected:
     virtual void start();
     virtual void risingEdge();
@@ -45,5 +47,8 @@ public:
 		  int nb_iter = 1,double latency = 0.);
   void start(double uptime,int nb_iter = 1,double latency = 0.);
   void stop();
+  
+private:
+  Timer(const Timer&);
 };
 %End

@@ -1,0 +1,206 @@
+#!/bin/bash
+
+conda_base=""
+conda_env=""
+cameras=""
+native_arch=0
+only_plugin=0
+profile="release"
+src_dir=""
+conda_profile_sh=""
+
+cmd="build"
+
+function usage()
+{
+    prgname=$(basename $0)
+    echo "Usage: ${prgname} <options> [<cmd>]"
+    echo
+    echo "Options:"
+    echo "  -b <conda>   Conda base directory"
+    echo "  -e <env>     Execute inside conda environment <env>"
+    echo "  -c <cameras> Compiles comma-separated <cameras> plugin(s)"
+    echo "               Can be specified multiple times"
+    echo "  -n           Compile for native computer architecture"
+    echo "  -p           Compile only the camera plugin(s)"
+    echo "  -s <dir>     Source directory"
+    echo
+    echo "Cmd: build (default) | clean-sip | clean"
+    echo
+    exit 1
+}
+
+while getopts "b:e:c:nps:" opt; do
+    camsep="" && [ -n "${cameras}" ] && camsep=","
+    case ${opt} in
+	b) conda_base="${OPTARG}" ;;
+	e) conda_env="${OPTARG}" ;;
+	c) cameras="${cameras}${camsep}${OPTARG}" ;;
+	n) native_arch=1 ;;
+	p) only_plugin=1 ;;
+	s) src_dir="${OPTARG}" ;;
+	?) usage
+    esac
+done
+
+if [ $# -gt 0 -a $# -eq ${OPTIND} ]; then
+    cmd=${!OPTIND}
+elif [ $# -gt ${OPTIND} ]; then
+    usage
+fi
+
+if [ -z "${src_dir}" ]; then
+    script_dir="$(dirname $0)"
+    if [ $(basename ${script_dir}) = "scripts" ]; then
+	src_dir=$(dirname ${script_dir})
+    else
+	src_dir="."
+    fi
+fi
+src_dir=$(realpath ${src_dir})
+echo "Source directory: ${src_dir}"
+cd ${src_dir}
+
+if [ -z "${conda_base}" -a -n "${CONDA_EXE}" ]; then
+    conda_bin=$(dirname ${CONDA_EXE})
+    if [ -n "${conda_bin}" -a $(basename ${conda_bin}) = "bin" ]; then
+	conda_base=$(dirname ${conda_bin})
+    fi
+fi
+if [ -z "${conda_base}" -a -n "${CONDA_PREFIX}" ]; then
+    env_dir=$(dirname ${CONDA_PREFIX})
+    if [ -n "${env_dir}" -a $(basename ${env_dir}) = "envs" ]; then
+	conda_base=$(dirname ${env_dir})
+    else
+	conda_base=${env_dir}
+    fi
+fi
+
+[ -n "${conda_base}" ] && conda_profile_sh=${conda_base}/etc/profile.d/conda.sh
+
+if [ -n "${conda_env}" ]; then
+    if [ "$(type conda | head -n 1)" != "conda is a function" ]; then
+	if [ -z "${conda_profile_sh}" ]; then
+	    echo "Must specify the Conda base directory"
+	    echo
+	    usage
+	fi
+	source ${conda_profile_sh}
+    fi
+    conda activate ${conda_env}
+elif [ -z "${CONDA_PREFIX}" ]; then
+    echo "Please specify a Conda environment"
+    echo
+    usage
+else
+    conda_env=$(basename ${CONDA_PREFIX})
+fi
+
+processlib_dir="third-party/Processlib"
+tango_dir="applications/tango/python"
+camera_dirs=""
+if [ -n "${cameras}" ]; then
+    for c in ${cameras/,/ }; do
+	sep="" && [ -n "{camera_dirs}" ] && sep=" "
+	camera_dirs="${camera_dirs}${sep}camera/${c}"
+    done
+fi
+
+if [ ${only_plugin} -eq 0 ]; then
+    all_dirs="${processlib_dir} . ${tango_dir} ${camera_dirs}"
+else
+    if ! python -c "from Lima import Core" 2> /dev/null; then
+	echo "Error: could not find lima-core in ${conda_env} environment"
+	echo ""
+	echo "Please install lima-core (and optionally lima-tango-server)" \
+	     "package(s)"
+	echo "or build the full project (i.e., without -p)"
+	exit 1
+    fi
+    all_dirs=""
+    for d in ${camera_dirs}; do
+	sep="" && [ -n "{all_dirs}" ] && sep=" "
+	[ -n "{d}" -a -d ${d} ] && all_dir="${all_dirs}${sep}${d}"
+    done
+    [ -z "${all_dirs}" ] && all_dirs="."
+fi
+
+for d in ${all_dirs}; do
+    if ! [ -d ${d}/conda ]; then
+	echo "Error: directory ${d}/conda does not exist"
+	exit 1
+    fi
+done
+
+PREFIX=${CONDA_PREFIX}
+SP_DIR=$(python <<'EOF'
+import sysconfig
+print(sysconfig.get_paths().get('platlib'))
+EOF
+)
+export PREFIX SP_DIR
+
+if [ ${native_arch} -ne 0 ]; then
+    CXXFLAGS="${CXXFLAGS} -march=native -mtune=native"
+    export CXXFLAGS
+fi
+
+if [ ${profile} = "release" ]; then
+    build_type="RelWithDebInfo"
+else
+    echo "Error: profile ${profile} not supported"
+    exit 1
+fi
+
+CPUS=$(lscpu | grep '^CPU(s):' | awk '{print $2}')
+function parallel_cmake
+{
+    configure_flags=""
+    if ! grep -q CMAKE_BUILD_TYPE $1; then
+	configure_flags="${configure_flags} -DCMAKE_BUILD_TYPE=${build_type}"
+    fi	
+    ([ -n "${conda_profile_sh}" ] && echo "source ${conda_profile_sh}"; \
+     sed -e "s/\(cmake -Bbuild [^\r]\+\)\r\?$/\1 ${configure_flags}/" \
+	-e "s/\(cmake --build build [^\r]\+\)\r\?$/\1 -j ${CPUS}/" $1) | \
+        bash -e;
+}
+
+function vcd()
+{
+    cd $1
+    echo "Processing directory $(pwd) ..."
+}
+
+case ${cmd} in
+build)
+    if [ ${only_plugin} -eq 0 ]; then
+	((vcd ${processlib_dir} && parallel_cmake conda/build.sh) \
+	    && (vcd . && parallel_cmake conda/${profile}/build.sh) \
+	    && (vcd ${tango_dir} && pip install .)) || exit
+    fi
+    for d in ${camera_dirs}; do
+	(vcd ${d} \
+	     && ([ -d conda/camera ] && parallel_cmake conda/camera/build.sh) \
+	     && (if [ -d conda/tango ]; then parallel_cmake conda/tango/build.sh; fi))
+    done
+    ;;
+
+clean-sip)
+    [ ${only_plugin} -eq 0 ] && rm -rf build/sip/*
+    for d in ${camera_dirs}; do
+	rm -rf ${d}/build/sip/*
+    done
+    ;;
+
+clean)
+    for d in ${all_dirs}; do
+	rm -rf ${d}/build/*
+    done
+    for d in ${camera_dirs}; do
+	rm -rf ${d}/tango/build/*
+    done
+    ;;
+
+*)
+    echo "Unknown command: ${cmd}" && exit 1
+esac

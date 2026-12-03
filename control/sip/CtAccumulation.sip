@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -29,14 +29,18 @@ using namespace lima;
 public:
   typedef std::list<std::list<long long> > saturatedCounterResult;
 
+  enum Filter { FILTER_NONE, FILTER_THRESHOLD_MIN, FILTER_OFFSET_THEN_THRESHOLD_MIN };
+  enum Operation { ACC_SUM, ACC_MEAN, ACC_MEDIAN };                        
+
   struct Parameters
   {
     enum Mode {STANDARD,THRESHOLD_BEFORE, OFFSET_THEN_THRESHOLD_BEFORE};
     Parameters();
     void reset();
     
-    bool		active;	///< if true do the calculation
-    long long		pixelThresholdValue; ///< value which determine the threshold of the calculation
+    bool        active;	///< if true do the calculation
+    long long   pixelThresholdValue; ///< value which determine the threshold of the calculation
+    ImageType   pixelOutputType; ///< pixel ouptut type
 
     bool	  	savingFlag; ///< saving flag if true save saturatedImageCounter
     std::string 	savePrefix; ///< prefix filename of saturatedImageCounter (default is saturated_image_counter)
@@ -74,7 +78,10 @@ public:
   void setPixelThresholdValue(long long pixelThresholdValue);
   void getPixelThresholdValue(long long &pixelThresholdValue /Out/) const;
 
-  void getBufferSize(int &aBufferSize /Out/) const;
+  void setOutputType(ImageType pixelOutputType);
+  void getOutputType(ImageType &pixelOutputType /Out/) const;
+
+  void getMaxNbBuffers(int &max_nb_buffers /Out/);
 
   void setSavingFlag(bool savingFlag);
   void getSavingFlag(bool &savingFlag /Out/) const;
@@ -85,13 +92,24 @@ public:
   void getMode(Parameters::Mode& mode) const;
   void setMode(Parameters::Mode mode);
 
+  void getFilter(Filter& filter) const;
+  void setFilter(Filter filter);
+
+  void getOperation(Operation& acc) const;
+  void setOperation(Operation acc);
+
   void getThresholdBefore(long long&) const;
   void setThresholdBefore(const long long&);
 
   void getOffsetBefore(long long&) const;
   void setOffsetBefore(const long long&);
 
+  void setBufferParameters(const BufferHelper::Parameters &pars);
+  void getBufferParameters(BufferHelper::Parameters& pars /Out/) const;
 
+  void setHwNbBuffers(int hw_nb_buffers);
+  void getHwNbBuffers(int& hw_nb_buffers /Out/) const;
+    
   // --- variable and data result of Concatenation or Accumulation
 
   void readSaturatedImageCounter(Data& /Out/,long frameNumber = -1);
@@ -105,4 +123,7 @@ public:
 
   void registerThresholdCallback(ThresholdCallback &cb);
   void unregisterThresholdCallback(ThresholdCallback &cb);
+  
+private:
+  CtAccumulation(const CtAccumulation&);
 };

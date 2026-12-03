@@ -23,15 +23,16 @@
 #ifdef __unix
 #include <sys/time.h>
 #else
-#include <time_compat.h>
+#include <processlib/win/time_compat.h>
 #endif
+
+#include <cstdint>
 
 #include <iostream>
 #include <memory>
 #include <numeric>
 #include <functional>
 #include <sstream>
-
 
 #include "CtSaving_Tiff.h"
 
@@ -57,7 +58,8 @@ SaveContainerTiff::~SaveContainerTiff()
 }
 
 void* SaveContainerTiff::_open(const std::string &filename,
-		std::ios_base::openmode flags)
+			       std::ios_base::openmode /*flags*/,
+			       CtSaving::Parameters& /*pars*/)
 {
   DEB_MEMBER_FUNCT();
   return new std::string(filename);
@@ -77,8 +79,8 @@ void SaveContainerTiff::_close(bool forced_close)
 }
 
 long SaveContainerTiff::_writeFile(void* f,Data &aData,
-				  CtSaving::HeaderMap &aHeader,
-				  CtSaving::FileFormat aFormat)
+				   CtSaving::HeaderMap &/*aHeader*/,
+				   CtSaving::FileFormat /*aFormat*/)
 {
     DEB_MEMBER_FUNCT();
 
@@ -98,33 +100,33 @@ long SaveContainerTiff::_writeFile(void* f,Data &aData,
     TIFFSetField(image, TIFFTAG_IMAGEWIDTH, aData.dimensions[0]);
     TIFFSetField(image, TIFFTAG_IMAGELENGTH, aData.dimensions[1]);
 
-    int sampleformat;
-    int bytespersample;
+    int sampleformat = SAMPLEFORMAT_UINT;
+    int bytespersample = 0;
  
     switch(aData.type)
       {
       case Data::UINT8:
-	bytespersample = sizeof(uint8);
+	bytespersample = sizeof(std::uint8_t);
 	sampleformat = SAMPLEFORMAT_UINT;
 	break;
       case Data::INT8: 
-	bytespersample = sizeof(int8);
+	bytespersample = sizeof(std::int8_t);
 	sampleformat = SAMPLEFORMAT_INT;
 	break;
       case Data::UINT16:
-	bytespersample = sizeof(uint16);
+	bytespersample = sizeof(std::uint16_t);
 	sampleformat = SAMPLEFORMAT_UINT;
 	break;
       case Data::INT16:	
-	bytespersample = sizeof(int16);
+	bytespersample = sizeof(std::int16_t);
 	sampleformat = SAMPLEFORMAT_INT;
 	break;
       case Data::UINT32:
-	bytespersample = sizeof(uint32);
+	bytespersample = sizeof(std::uint32_t);
 	sampleformat = SAMPLEFORMAT_UINT;
 	break;
       case Data::INT32:	
-	bytespersample = sizeof(int32);
+	bytespersample = sizeof(std::int32_t);
 	sampleformat = SAMPLEFORMAT_INT;
 	break;
       case Data::UINT64:
@@ -171,19 +173,3 @@ long SaveContainerTiff::_writeFile(void* f,Data &aData,
     TIFFClose(image);
     return w_size;
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

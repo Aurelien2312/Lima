@@ -38,6 +38,9 @@ namespace lima
     void setBin(const Bin &);
     void getBin(Bin &) const;
 
+    void setBinMode(const BinMode &);
+    void getBinMode(BinMode &) const;
+
     void setRoi(const Roi &);
     void getRoi(Roi &) const;
 
@@ -50,7 +53,8 @@ namespace lima
     void setReconstructionTask(LinkTask*);
     bool hasReconstructionTask();
 
-    void addTo(TaskMgr&,int&,bool registerCallback = true) const;
+    void addTo(TaskMgr&,int&,bool registerCallback = true,
+	       bool skipReconstruction = false) const;
 
     void setEndCallback(TaskEventCallback *aCbk)
     {
@@ -67,6 +71,7 @@ namespace lima
     friend class _EndCbk;
 
     Bin			m_bin;
+    BinMode			m_bin_mode;
     Flip		m_flip;
     Roi			m_roi;
     RotationMode	m_rotation;

@@ -26,6 +26,7 @@ import platform, multiprocessing
 from subprocess import Popen, PIPE
 import contextlib
 import argparse
+from distutils.sysconfig import get_python_lib
 
 prog_description = 'Lima build and install tool'
 prog_instructions = '''
@@ -43,48 +44,61 @@ Description:
     setting the corresponding "LIMACAMERA_SIMULATOR=0" option in
     config.txt.
 
+    The --use-conda-env option, which defaults to 'yes', uses the
+    CONDA_SYSROOT and CONDA_PREFIX environment variables as default values
+    for --sysroot and --prefix-path options for CMake, respectively. Set
+    to 'no' or '0' to disable this behavior.
+
     Running ./install.sh with no parameter will just build Lima with the
     options in config.txt. No installation will be performed. If at least
     one of --install-prefix or --install-python-prefix option is specified
     the --install=yes option is assumed (unless --install=no is explicitly
-    specified)
+    specified). Inversely, if --install=yes option is provided, and none of
+    --install-prefix or --install-python-prefix is given, and a Conda
+    environment is detected, the installation will be performed in the
+    Conda environment directories.
 
     If not absolute paths, the --config-file option will be assumed to be
     relative to the source-prefix, and --build-prefix relative to the CWD.
 
 Module/option description:
-    It can be any camera name or saving format.
-    Available saving formats: edf, cbf, tiff, lz4, gz, hdf5, fits.
-    Other otions are:
-     + python: Build Python wrapping.
-     + pytango-server: install the PyTango server Python code
-     + tests: build tests (in order to run them execute "ctest" in <build>)
-     + config, sps-image, gldisplay: for the fun!
+    Two formats are accepted:
+    1. Single word, indicating any camera name or saving format.
+       Available saving formats: edf, cbf, tiff, lz4, gz, hdf5, fits.
+       Other otions are:
+	+ python: Build Python wrapping.
+	+ pytango-server: install the PyTango server Python code
+	+ tests: build tests (in order to run them execute "ctest" in <build>)
+	+ config, sps-image, gldisplay: for the fun!
+    2. Any CMake configure option in the form option-name=value
+       The option name will be capitalised and '-' converted to '_':
+	+ gsl-root-dir=/opt/sware -> -DGSL_ROOT_DIR=/opt/sware
 
 Examples:
     ./install.[bat | sh] --install=yes basler python cbf
-        -> compile and install Lima with cameras simulator and basler with
-           Python wrapping and cbf saving format.
-        -> install directory for C library and Python library will be in
-           default directory.
+	-> compile and install Lima with cameras simulator and basler with
+	   Python wrapping and cbf saving format.
+	-> install directory for C library and Python library will be in
+	   default directory.
 
-        This is equivalent to adding the following options in config.txt:
-           + LIMACAMERA_BASLER=1
-           + LIMA_ENABLE_CBF=1
-           + LIMA_ENABLE_PYTHON=1
+	This is equivalent to adding the following options in config.txt:
+	   + LIMACAMERA_BASLER=1
+	   + LIMA_ENABLE_CBF=1
+	   + LIMA_ENABLE_PYTHON=1
 
     ./install.[bat | sh] --install-prefix=${HOME} tests
-        -> compile and install Lima with camera simulator, also compiling
-           simulator tests.
-        -> the install directory is set in the home directory (${HOME})
+	-> compile and install Lima with camera simulator, also compiling
+	   simulator tests.
+	-> the install directory is set in the home directory (${HOME})
 
-        This is equivalent to adding the following options in config.txt:
-           + LIMA_ENABLE_TESTS=1
-           + CMAKE_INSTALL_PREFIX=<path_to_home>
+	This is equivalent to adding the following options in config.txt:
+	   + LIMA_ENABLE_TESTS=1
+	   + CAMERA_ENABLE_TESTS=1
+	   + CMAKE_INSTALL_PREFIX=<path_to_home>
 
     ONLY ON LINUX:
     ./install.sh --git [options]
-        -> clone and update (checkout) on every (sub)module in [options]
+	-> clone and update (checkout) on every (sub)module in [options]
 '''
 
 
@@ -93,7 +107,7 @@ if OS_TYPE not in ['Linux', 'Windows']:
 	sys.exit('Platform not supported: ' + OS_TYPE)
 
 def exec_cmd(cmd, exc_msg=''):
-	print('Executing:' + cmd)
+	print('Executing: ' + cmd)
 	sys.stdout.flush()
 	ret = os.system(cmd)
 	if ret != 0:
@@ -113,10 +127,14 @@ class Config:
 	bool_map = {'yes': True, 'no': False}
 
 	@classmethod
+	def default_coding(klass, o):
+		return '__%s__' % o
+
+	@classmethod
 	def get_bool_opt_default(klass, val):
 		for o, v in klass.bool_map.items():
 			if val == v:
-				return '__%s__' % o
+				return klass.default_coding(o)
 		raise ValueError('Invalid value: ' + val)
 
 	# return (val, explicit), where explicit is True if val was
@@ -127,7 +145,7 @@ class Config:
 		for o, v in klass.bool_map.items():
 			if val == o:
 				return v, True
-			if val == '__%s__' % o:
+			if val == klass.default_coding(o):
 				return v, False
 		raise ValueError('Invalid value: ' + val)
 		
@@ -141,7 +159,7 @@ class Config:
 			self.decode_args(argv)
 
 	def decode_args(self, argv):
-		build_type = ('RelWithDebInfo' if OS_TYPE == 'Linux' 
+		build_type = ('RelWithDebInfo' if OS_TYPE == 'Linux'
 			      else 'Release')
 		cwd = os.getcwd()
 		src = os.path.realpath(os.path.join(os.path.dirname(argv[0]), 
@@ -152,13 +170,22 @@ class Config:
 						 epilog=prog_instructions)
 		parser.add_argument('--git', action='store_true',
 				    help='init/update Git submodules')
+		parser.add_argument('--sysroot',
+				    help='CMake system root path')
+		parser.add_argument('--prefix-path',
+				    help='CMake default prefix path')
 		parser.add_argument('--find-root-path',
 				    help='CMake find_package/library root path')
+		parser.add_argument('--use-conda-env', default='yes',
+				    help='Use CONDA environ. vars. as default')
 		parser.add_argument('--source-prefix', default=src,
 				    help='path to the Lima sources')
 		parser.add_argument('--config-file', 
 				    default='scripts/config.txt',
 				    help='file with configuration options')
+		parser.add_argument('--full-cmake-config',
+				    default=self.get_bool_opt_default(True),
+				    help='pass all config options to CMAKE')
 		parser.add_argument('--build-prefix', default='build',
 				    help='directory where binaries are built')
 		parser.add_argument('--build-type', default=build_type,
@@ -170,9 +197,34 @@ class Config:
 				    help='directory where Lima is installed')
 		parser.add_argument('--install-python-prefix',
 				    help='install directory for Python code')
+		parser.add_argument('--verbose', action='store_true',
+				    help='verbose build')
 		parser.add_argument('mod_opts', metavar='mod_opt', nargs='+',
 				    help='module/option to process')
 		self.cmd_opts = parser.parse_args(argv[1:])
+
+		use_conda = self.get('use-conda-env').lower() not in ['no', '0']
+		sysroot = os.environ.get('CONDA_SYSROOT', None)
+		prefix_path = os.environ.get('CONDA_PREFIX', None)
+		if use_conda and sysroot:
+			if self.get('sysroot'):
+				raise ValueError('use-conda-env provided '
+						 'together with sysroot')
+			self.set_cmd('sysroot', sysroot)
+		if use_conda and prefix_path:
+			if self.get('prefix-path'):
+				raise ValueError('use-conda-env provided '
+						 'together with prefix-path')
+			self.set_cmd('prefix-path', prefix_path)
+
+		val = self.get('full-cmake-config')
+		full_config, explicit = self.get_bool_opt(val)
+		build_prefix = self.get('build-prefix')
+		cmake_cache = os.path.join(build_prefix, 'CMakeCache.txt')
+		if not full_config and os.path.exists(cmake_cache):
+			print('Warning: CMake cache found and '
+			      'requested to NOT pass the full config!')
+		self.set_cmd('full-cmake-config', full_config)
 
 		# do install if not explicitly specified and user
 		# included install-[python-]prefix
@@ -181,6 +233,11 @@ class Config:
 				  self.get('install-python-prefix'))
 		install = True if not explicit and install_prefix else install
 		self.set_cmd('install', install)
+
+		# or use conda environment if explicitly asked to install
+		if install and not install_prefix and use_conda and prefix_path:
+			self.set_cmd('install-prefix', prefix_path)
+			self.set_cmd('install-python-prefix', get_python_lib())
 
 		# if option paths are relative, make them absolute:
 		# config-file is rel. to src, build-prefix is rel. to cwd
@@ -204,7 +261,12 @@ class Config:
 	def get_cmd_options(self):
 		opts = dict([(self.from_underscore(k), v)
 			     for k, v in self.cmd_opts._get_kwargs()])
+		opts['cmake-opts'] = []
 		for arg in opts.pop('mod-opts'):
+			if '=' in arg:
+				opt, val = arg.split('=')
+				opts['cmake-opts'].append((opt, val))
+				continue
 			for oprefix, sdir in [("limacamera", "camera"), 
 					      ("lima-enable", "third-party")]:
 				sdir += '/'
@@ -246,12 +308,18 @@ class Config:
 
 class CMakeOptions:
 
-	cmd_2_cmake_map = [
-		('build-type', 'cmake-build-type'),
-		('install-prefix', 'cmake-install-prefix'),
-		('install-python-prefix', 'python-site-packages-dir'),
-		('find-root-path', 'cmake-find-root-path')
-	]
+	direct_opts = ['build-type', 'install-prefix', 'find-root-path',
+		       'prefix-path', 'sysroot']
+
+	cmd_2_cmake_map = {
+		'Common': [(x, 'cmake-' + x) for x in direct_opts] +
+			  [
+			('install-python-prefix', 'python-site-packages-dir'),
+		],
+		'Linux': [
+			('verbose', 'cmake-verbose-makefile'),
+		],
+	}
 
 	def __init__(self, cfg):
 		self.cfg = cfg
@@ -263,29 +331,32 @@ class CMakeOptions:
 		cmd_opts = self.cfg.get_cmd_options()
 		config_opts = self.cfg.get_config_options()
 
-		def is_active(v):
+		def is_active(val):
 			if type(val) in [bool, int]:
 				return val
 			return val and (val.lower() not in [str(0), 'no'])
 
-		cmake_opts = []
+		full_config = cmd_opts.get('full-cmake-config')
+		cmake_opts = cmd_opts['cmake-opts']
 		for opt, val in config_opts:
 			for cmd_opt, cmd_val in cmd_opts.items():
 				if cmd_opt == opt:
 					val = cmd_val
 					break
 				# arg-passed option must match the end
-				# of opt a nd must be preceeded by 
+				# of opt and must be preceeded by 
 				# the '_' separator
 				t = opt.split(cmd_opt)
 				if ((len(t) == 2) and 
 				    (t[0][-1] == '-') and not t[1]):
 					val = cmd_val
 					break
-			if is_active(val):
+			if is_active(val) or full_config:
 				cmake_opts.append((opt, val))
 
-		for cmd_key, cmake_key in self.cmd_2_cmake_map:
+		cmd_2_cmake_map = (self.cmd_2_cmake_map.get('Common') +
+				   self.cmd_2_cmake_map.get(OS_TYPE, []))
+		for cmd_key, cmake_key in cmd_2_cmake_map:
 			val = self.cfg.get(cmd_key)
 			if is_active(val) and cmake_key not in dict(cmake_opts):
 				cmake_opts.append((cmake_key, val))
@@ -308,8 +379,8 @@ class CMakeOptions:
 			if platform.architecture()[0] == '64bit':
 				win_compiler += ' Win64' 
 
-			print ('Found Python ', sys.version)
-			print ('Used compiler: ', win_compiler)
+			print('Found Python ', sys.version)
+			print('Used compiler: ', win_compiler)
 			cmake_gen = win_compiler
 
 		source_prefix = self.cfg.get('source-prefix')
@@ -319,15 +390,22 @@ class CMakeOptions:
 
 	def get_build_options(self):
 		opts = ['--build .']
+		if OS_TYPE == 'Windows':
+			opts += ['--config %s' % self.cfg.get('build-type')]
+		opts += ['--']
 		if OS_TYPE == 'Linux':
 			nb_jobs = multiprocessing.cpu_count() + 1
-			opts += ['--', '-j %d' % nb_jobs]
-		if OS_TYPE == 'Windows':
-			opts += ['--config %s' %  self.cfg.get('build-type')]
+			opts += ['-j %d' % nb_jobs]
+		elif OS_TYPE == 'Windows':
+			verb = self.cfg.get('verbose')
+			level = 'detailed' if verb else 'normal'
+			opts += ['/verbosity:%s' % level]
 		return self.get_cmd_line_from_options(opts)
 
 	def get_install_options(self):
-		opts = ['--build .', '--target install'] 
+		opts = ['--build .', '--target install']
+		if OS_TYPE == 'Windows':
+			opts += ['--config %s' %  self.cfg.get('build-type')]
 		return self.get_cmd_line_from_options(opts)
 
 	@staticmethod
@@ -350,8 +428,8 @@ class CMakeOptions:
 class GitHelper:
 
 	not_submodules = (
-		'git', 'python', 'tests', 'test', 'cbf', 'lz4', 'fits', 'gz', 
-		'tiff', 'hdf5'
+		'python', 'tests', 'cbf', 'lz4', 'fits', 'gz', 'tiff', 'hdf5',
+		'numa',
 	)
 
 	submodule_map = {
@@ -424,7 +502,7 @@ def build_install_lima(cfg):
 
 	cmake_cmd = cmake_opts.get_build_options()
 	exec_cmd(cmake_cmd, ('CMake could not build Lima. ' + 
-			     'Pleae contact lima@esrf.fr for help.'))
+			     'Please contact lima@esrf.fr for help.'))
 
 	if not cfg.is_install_required():
 		return

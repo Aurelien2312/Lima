@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -60,6 +60,14 @@ class Point
 %End
 
 };
+
+Point operator +(const Point& p1, const Point& p2);
+Point operator -(const Point& p1, const Point& p2);
+Point operator *(const Point& p1, const Point& p2);
+Point operator /(const Point& p1, const Point& p2);
+Point operator %(const Point& p1, const Point& p2);
+bool operator ==(const Point& p1, const Point& p2);
+bool operator !=(const Point& p1, const Point& p2);
 
 enum XBorder {
 	Left        = 0,
@@ -142,6 +150,9 @@ using namespace lima;
 %End
 };
 
+bool operator ==(const Size& s1, const Size& s2);
+bool operator !=(const Size& s1, const Size& s2);
+
 class Bin
 {
 %TypeHeaderCode
@@ -167,7 +178,8 @@ using namespace lima;
 	Bin& operator *=(const Point& p);
 
 	Bin& operator /=(const Point& p);
-	void swap();
+
+	void swapDimensions();
 
         SIP_PYOBJECT __repr__() const;
 %MethodCode
@@ -178,6 +190,9 @@ using namespace lima;
 	sipRes = Py_BuildValue("ii", sipCpp->getX(), sipCpp->getY());
 %End
 };
+
+bool operator ==(const Bin& s1, const Bin& s2);
+bool operator !=(const Bin& s1, const Bin& s2);
 
 class Flip
 {
@@ -397,6 +412,9 @@ using namespace lima;
 	       	               sipCpp->getImageType());
 %End
 };
+
+bool operator ==(const FrameDim& f1, const FrameDim& f2);
+bool operator !=(const FrameDim& f1, const FrameDim& f2);
 
 class ArcRoi
 {

@@ -22,43 +22,45 @@
 
 #include "lima/CtImage.h"
 #include "lima/CtAcquisition.h"
+#include "lima/CtAccumulation.h"
 #include "lima/CtSaving.h"
 
 using namespace lima;
 
 static const Bin Bin_1x1(1, 1);
 
-#define SWAP_DIM_IF_ROTATION(dimStruct) \
-  RotationMode aRotationMode;		\
-  getRotation(aRotationMode);		\
-  if(aRotationMode == Rotation_90 ||	\
-     aRotationMode == Rotation_270)	\
-    dimStruct.swapDimensions();
+template <typename T>
+T SwapDimIfRotated(RotationMode rotation, const T& size)
+{
+	T res = size;
+	if(rotation == Rotation_90 || rotation == Rotation_270)
+		res.swapDimensions();
+	return res;
+}
 
 // ----------------------------------------------------------------------------
 // CLASS CtSwBinRoiFlip
 // ----------------------------------------------------------------------------
-CtSwBinRoiFlip::CtSwBinRoiFlip(Size& size) :
-  m_rotation(Rotation_0)
+CtSwBinRoiFlip::CtSwBinRoiFlip(const Size& size) :
+  m_rotation(Rotation_0), m_bin_mode(Bin_Sum)
 {
 	DEB_CONSTRUCTOR();
 	DEB_PARAM() << DEB_VAR1(size);
 
 	m_max_size= size;
-	m_max_roi= Roi(Point(0,0), m_max_size);
 }
 
-CtSwBinRoiFlip::CtSwBinRoiFlip(Size& size, const Bin& bin, const Roi& roi,
-                               const Flip& flip, RotationMode rotation) :
-  m_rotation(Rotation_0)
+CtSwBinRoiFlip::CtSwBinRoiFlip(const Size& size, const Bin& bin, const Roi& roi,
+                               const Flip& flip, RotationMode rotation, BinMode bin_mode) :
+  m_rotation(Rotation_0), m_bin_mode(Bin_Sum)
 {
 	DEB_CONSTRUCTOR();
-	DEB_PARAM() << DEB_VAR5(size, bin, roi, flip, rotation);
+	DEB_PARAM() << DEB_VAR6(size, bin, roi, flip, rotation, bin_mode);
 
 	m_max_size= size;
-	m_max_roi= Roi(Point(0,0), m_max_size);
 
 	setBin(bin);
+	setBinMode(bin_mode);
 	if (!roi.isEmpty())
 		setRoi(roi);
 	setFlip(flip);
@@ -76,16 +78,19 @@ void CtSwBinRoiFlip::setMaxSize(Size& size)
 	DEB_PARAM() << DEB_VAR1(size);
 
 	m_max_size= size;
-	m_max_roi.setSize(m_max_size / m_bin);
+
+	// Compute the full ROI according to the current rotation and binning
+	Roi max_roi(Point(0,0), SwapDimIfRotated(m_rotation, Size(m_max_size / m_bin)));
+	DEB_PARAM() << DEB_VAR1(max_roi);
 
 	if (!m_roi.isEmpty()) {
 		Point roi_tl = m_roi.getTopLeft();
 		Point roi_br = m_roi.getBottomRight();
-		if (!m_max_roi.containsPoint(roi_tl)) {
+		if (!max_roi.containsPoint(roi_tl)) {
 			m_roi.reset();
 		}
-		else if (!m_max_roi.containsPoint(roi_br)) {
-			m_roi = Roi(roi_tl, m_max_roi.getBottomRight());
+		else if (!max_roi.containsPoint(roi_br)) {
+			m_roi = Roi(roi_tl, max_roi.getBottomRight());
 		}
 	}		
 }
@@ -96,11 +101,20 @@ void CtSwBinRoiFlip::setBin(const Bin& bin)
 	DEB_PARAM() << DEB_VAR1(bin);
 
 	if (bin != m_bin) {
-		m_roi= m_roi.getUnbinned(m_bin);
+		m_roi= m_roi.getUnbinned(SwapDimIfRotated(m_rotation, m_bin));
 		m_bin= bin;
 		if (!m_bin.isOne())
-			m_roi= m_roi.getBinned(m_bin);
-		m_max_roi.setSize(m_max_size / m_bin);
+			m_roi= m_roi.getBinned(SwapDimIfRotated(m_rotation, m_bin));
+	}
+}
+
+void CtSwBinRoiFlip::setBinMode(const BinMode bin_mode)
+{
+	DEB_MEMBER_FUNCT();
+	DEB_PARAM() << DEB_VAR1(bin_mode);
+
+	if (bin_mode != m_bin_mode) {
+		m_bin_mode= bin_mode;
 	}
 }
 
@@ -109,10 +123,13 @@ void CtSwBinRoiFlip::setRoi(const Roi& roi)
 	DEB_MEMBER_FUNCT();
 	DEB_PARAM() << DEB_VAR1(roi);
 
+	Roi max_roi(Point(0,0), SwapDimIfRotated(m_rotation, Size(m_max_size / m_bin)));
+	DEB_TRACE() << DEB_VAR1(max_roi);
+
 	if (roi.isEmpty())
 		THROW_CTL_ERROR(InvalidValue) << "Software roi is empty";
-	if (!m_max_roi.containsRoi(roi))
-	  THROW_CTL_ERROR(InvalidValue) << "Roi out of limits" << DEB_VAR2(m_max_roi,roi);
+	if (!max_roi.containsRoi(roi))
+	  THROW_CTL_ERROR(InvalidValue) << "Software roi out of limits " << DEB_VAR2(max_roi,roi);
 	m_roi= roi;
 }
 
@@ -138,9 +155,9 @@ const Size& CtSwBinRoiFlip::getSize() const
 #endif
 
 	if (m_roi.isEmpty())
-		m_size= m_max_size / m_bin;
+		m_size = SwapDimIfRotated(m_rotation, Size(m_max_size / m_bin));
 	else	
-		m_size= Size(m_roi.getSize());
+		m_size= m_roi.getSize();
 	
 	DEB_RETURN() << DEB_VAR1(m_size);
 
@@ -152,6 +169,13 @@ void CtSwBinRoiFlip::resetBin()
 	DEB_MEMBER_FUNCT();
 
 	setBin(Bin_1x1);
+}
+
+void CtSwBinRoiFlip::resetBinMode()
+{
+	DEB_MEMBER_FUNCT();
+
+	setBinMode(BinMode::Bin_Sum);
 }
 
 void CtSwBinRoiFlip::resetRoi()
@@ -180,6 +204,7 @@ void CtSwBinRoiFlip::reset()
 	DEB_MEMBER_FUNCT();
 
 	resetBin();
+	resetBinMode();
 	resetRoi();
 	resetFlip();
 	resetRotation();
@@ -190,6 +215,7 @@ bool CtSwBinRoiFlip::apply(SoftOpInternalMgr *op)
 	DEB_MEMBER_FUNCT();
 	
 	op->setBin(m_bin);
+	op->setBinMode(m_bin_mode);
 	op->setRoi(m_roi);
 	op->setFlip(m_flip);
 	op->setRotation(m_rotation);
@@ -206,11 +232,11 @@ bool CtSwBinRoiFlip::apply(SoftOpInternalMgr *op)
 // CLASS CtHwBinRoiFlip
 // ----------------------------------------------------------------------------
 
-CtHwBinRoiFlip::CtHwBinRoiFlip(HwInterface *hw, CtSwBinRoiFlip *sw_bin_roi, Size& size)
-	: m_sw_bin_roi_flip(sw_bin_roi)
+CtHwBinRoiFlip::CtHwBinRoiFlip(HwInterface *hw, CtSwBinRoiFlip *sw_bin_roi_flip, Size& size)
+	: m_sw_bin_roi_flip(sw_bin_roi_flip)
 {
 	DEB_CONSTRUCTOR();
-	DEB_PARAM() << DEB_VAR2(*sw_bin_roi,size);
+	DEB_PARAM() << DEB_VAR2(*sw_bin_roi_flip,size);
 
 	m_has_bin= hw->getHwCtrlObj(m_hw_bin);
 	m_has_roi= hw->getHwCtrlObj(m_hw_roi);
@@ -311,7 +337,7 @@ void CtHwBinRoiFlip::setRoi(Roi& roi, bool round)
 	if (roi.isEmpty())
 		THROW_CTL_ERROR(InvalidValue) << "Hardware roi is empty";
 	if (!m_max_roi.containsRoi(roi))
-		THROW_CTL_ERROR(InvalidValue) << "Roi out of limts";
+		THROW_CTL_ERROR(InvalidValue) << "Hardware roi out of limits";
 
 	if (!m_has_roi) {
 		if (!round)
@@ -474,6 +500,11 @@ public:
     bin_setting.set("x",bin.getX());
     bin_setting.set("y",bin.getY());
 
+    // --- Bin Mode
+    BinMode bMode;
+    m_image.getBinMode(bMode);
+    image_setting.set("bin_mode",convert_2_string(bMode));
+
     // --- Flip
     Flip flip;
     m_image.getFlip(flip);
@@ -486,6 +517,11 @@ public:
     RotationMode rMode;
     m_image.getRotation(rMode);
     image_setting.set("rotation",convert_2_string(rMode));
+
+    // --- BinMode
+    BinMode binMode;
+    m_image.getBinMode(binMode);
+    image_setting.set("bin_mode",convert_2_string(binMode));
   }
   virtual void restore(const Setting& image_setting)
   {
@@ -540,6 +576,14 @@ public:
 	convert_from_string(strrMode,rMode);
 	m_image.setRotation(rMode);
       }
+    // --- BinMode
+    std::string strBinMode;
+    if(image_setting.get("bim_mode",strBinMode))
+      {
+	BinMode binMode;
+	convert_from_string(strBinMode,binMode);
+	m_image.setBinMode(binMode);
+      }
   }
 private:
   CtImage& m_image;
@@ -558,6 +602,8 @@ CtImage::CtImage(HwInterface *hw,CtControl &ct)
 
 	m_hw_det->getMaxImageSize(m_max_size);
 	m_hw_det->getCurrImageType(m_img_type);
+	DEB_TRACE() << DEB_VAR2(m_max_size, m_img_type);
+	
 	m_next_image_type = m_img_type;
 
 	m_sw= new CtSwBinRoiFlip(m_max_size);
@@ -595,7 +641,13 @@ void CtImage::getMaxImageSize(Size& size) const
 
 	size= m_max_size;
 
-	SWAP_DIM_IF_ROTATION(size);
+	RotationMode aRotationMode;
+	getRotation(aRotationMode);
+	Bin bin;
+	getBin(bin);
+	if(aRotationMode == Rotation_90 || aRotationMode == Rotation_270)
+		size.swapDimensions();
+	size /= bin;
 
 	DEB_RETURN() << DEB_VAR1(size);
 }
@@ -617,7 +669,13 @@ void CtImage::getImageType(ImageType& type) const
 	CtAcquisition *acq = m_ct.acquisition();
 	AcqMode mode;
 	acq->getAcqMode(mode);
-	type= mode == Accumulation ? Bpp32S : m_img_type;
+	if (mode == Accumulation)
+	{
+		CtAccumulation* acc = m_ct.accumulation();
+		acc->getOutputType(type);
+	}
+	else
+		type = m_img_type;
 
 	DEB_RETURN() << DEB_VAR1(type);
 }
@@ -634,10 +692,9 @@ void CtImage::getImageDim(FrameDim& dim) const
 	CtAcquisition *acq = m_ct.acquisition();
 	AcqMode mode;
 	acq->getAcqMode(mode);
-	ImageType imageType = mode == Accumulation ? Bpp32S : m_img_type;
+	ImageType imageType;
+	getImageType(imageType);
 	dim= FrameDim(m_sw->getSize(), imageType);
-
-	SWAP_DIM_IF_ROTATION(dim);
 
 	DEB_RETURN() << DEB_VAR1(dim);
 }
@@ -651,20 +708,20 @@ void CtImage::getHwImageDim(FrameDim& dim) const
 	DEB_RETURN() << DEB_VAR1(dim);
 }
 
-void CtImage::getSoft(CtSwBinRoiFlip *& soft) const
+CtSwBinRoiFlip* CtImage::getSoft() const
 {
 	DEB_MEMBER_FUNCT();
+	DEB_RETURN() << DEB_VAR1(m_sw);
 
-	soft= m_sw;
-
-	DEB_RETURN() << DEB_VAR1(soft);
+	return m_sw;
 }
 
-void CtImage::getHard(CtHwBinRoiFlip *& hard) const
+CtHwBinRoiFlip* CtImage::getHard() const
 {
 	DEB_MEMBER_FUNCT();
+	DEB_RETURN() << DEB_VAR1(m_hw);
 
-	hard= m_hw;
+	return m_hw;
 }
 
 void CtImage::setMode(ImageOpMode mode)
@@ -699,29 +756,29 @@ void CtImage::setBin(Bin& bin)
 	DEB_MEMBER_FUNCT();
 	DEB_PARAM() << DEB_VAR1(bin);
 
-	switch (m_mode) {
-		case SoftOnly:
-			m_sw->setBin(bin);
-			break;
-		case HardOnly:
-			m_hw->setBin(bin, false);
-			break;
-		case HardAndSoft:
-			_setHSBin(bin);
-			break;
-	}
+	_setBin(bin, m_sw->getBinMode());
 }
-		
+
+void CtImage::setBinMode(BinMode bin_mode)
+{
+	DEB_MEMBER_FUNCT();
+	DEB_PARAM() << DEB_VAR1(bin_mode);
+
+	Bin bin;
+	getBin(bin);
+	_setBin(bin, bin_mode);
+}
+
 void CtImage::setRoi(Roi& roi)
 {
 	DEB_MEMBER_FUNCT();
 	DEB_PARAM() << DEB_VAR1(roi);
 	Bin bin; getBin(bin);
 	Size full_size = m_max_size / bin;
-	Roi fullRoi(Point(0,0),full_size);
+	Roi full_roi(Point(0,0),full_size);
 	RotationMode aRotation = m_sw->getRotation();
-	fullRoi = fullRoi.getRotated(aRotation,full_size);
-	if (roi.isEmpty() || roi == fullRoi) {
+	full_roi = full_roi.getRotated(aRotation,full_size);
+	if (roi.isEmpty() || roi == full_roi) {
 		resetRoi();
 		return;
 	}
@@ -754,29 +811,66 @@ void CtImage::setRoi(Roi& roi)
 	}
 }
 
-void CtImage::_setHSBin(const Bin &bin) 
+void CtImage::_setBin(Bin& bin, BinMode bin_mode)
+{
+	DEB_MEMBER_FUNCT();
+	DEB_PARAM() << DEB_VAR2(bin, bin_mode);
+
+	bool soft_bin = bin_mode == Bin_Mean || m_mode == SoftOnly || !m_hw->hasBinCapability();
+
+	if (soft_bin) {
+		Roi user_roi;getRoi(user_roi);
+		Bin user_bin;getBin(user_bin);
+		RotationMode user_rot;getRotation(user_rot);
+
+		m_sw->setBin(bin);
+		m_sw->setBinMode(bin_mode);
+		m_hw->resetBin();
+
+		user_roi = user_roi.getUnbinned(SwapDimIfRotated(user_rot, user_bin));
+		user_roi = user_roi.getBinned(SwapDimIfRotated(user_rot, bin));
+		setRoi(user_roi);
+
+		return;
+	}
+
+	switch (m_mode) {
+		case HardOnly:
+			m_hw->setBin(bin, false);
+			m_sw->resetBin();
+			m_sw->setBinMode(Bin_Sum);
+			break;
+		case HardAndSoft:
+			_setHSBin(bin, bin_mode);
+			break;
+		default:
+			DEB_TRACE() << "Unhandled state";
+			break;
+	}
+}
+
+void CtImage::_setHSBin(const Bin &bin, BinMode bin_mode)
 {
 	DEB_MEMBER_FUNCT();
 	DEB_PARAM() << DEB_VAR1(bin);
 	Roi user_roi;getRoi(user_roi);
 	Bin user_bin;getBin(user_bin);
+	RotationMode user_rot;getRotation(user_rot);
 
-	if (m_hw->hasBinCapability()) {
-		Bin set_hw_bin = bin;
-		m_hw->setBin(set_hw_bin, true);
-		DEB_TRACE() << DEB_VAR2(bin, set_hw_bin);
-		if (set_hw_bin == bin) {
-			m_sw->resetBin();
-		} else {
-			Bin set_sw_bin= bin / set_hw_bin;
-			m_sw->setBin(set_sw_bin);
-		}
-		user_roi = user_roi.getUnbinned(user_bin);
-		user_roi = user_roi.getBinned(bin);
-		_completeWithSoftRoi(user_roi,m_hw->getRealRoi());
+	m_sw->setBinMode(bin_mode);
+
+	Bin set_hw_bin = bin;
+	m_hw->setBin(set_hw_bin, true);
+	DEB_TRACE() << DEB_VAR2(bin, set_hw_bin);
+	if (set_hw_bin == bin) {
+		m_sw->resetBin();
 	} else {
-		m_sw->setBin(bin);
+		Bin set_sw_bin= bin / set_hw_bin;
+		m_sw->setBin(set_sw_bin);
 	}
+	user_roi = user_roi.getUnbinned(SwapDimIfRotated(user_rot, user_bin));
+	user_roi = user_roi.getBinned(SwapDimIfRotated(user_rot, bin));
+	setRoi(user_roi);
 }
 
 
@@ -825,17 +919,21 @@ void CtImage::_completeWithSoftRoi(Roi roi_set,Roi hw_roi)
   DEB_MEMBER_FUNCT();
   DEB_PARAM() << DEB_VAR2(roi_set,hw_roi);
 
+  Size hw_max_roi_size = m_hw->getMaxRoiSize();
+  const Size& max_roi_size = hw_max_roi_size / m_sw->getBin();
+  DEB_TRACE() << DEB_VAR2(max_roi_size, hw_max_roi_size);
 
-  const Size& max_roi_size = m_hw->getMaxRoiSize();
+  // Remaining binning
+  Roi hw_roi_ref_soft= hw_roi.getBinned(m_sw->getBin());
 
-  // First flip the hardware roi
+  // Flip the hardware roi
   const Flip &aSoftwareFlip = m_sw->getFlip();
-  Roi hw_roi_ref_soft= hw_roi.getFlipped(aSoftwareFlip,max_roi_size);
-  
+  hw_roi_ref_soft= hw_roi_ref_soft.getFlipped(aSoftwareFlip,max_roi_size);
+
   // than the rotation if needed to have the same referential than the soft roi
   RotationMode aSoftwareRotation = m_sw->getRotation();
   hw_roi_ref_soft = hw_roi_ref_soft.getRotated(aSoftwareRotation,max_roi_size);
-  
+
   if (roi_set.isEmpty() || roi_set==hw_roi_ref_soft) {
     m_sw->resetRoi();
   } else {
@@ -863,9 +961,15 @@ void CtImage::setFlip(Flip &flip)
   RotationMode currentRotation;
   getRotation(currentRotation);
 
-  const Size& max_roi_size = m_hw->getMaxRoiSize();
+  Size hw_max_roi_size = m_hw->getMaxRoiSize();
+  Size max_roi_size = hw_max_roi_size / m_sw->getBin();
+  DEB_TRACE() << DEB_VAR3(currentRoi, max_roi_size, hw_max_roi_size);
+  
   currentRoi = currentRoi.getUnrotated(currentRotation,max_roi_size);
+  DEB_TRACE() << "Unrotated " << DEB_VAR1(currentRoi);
+  
   currentRoi = currentRoi.getFlipped(currentFlip,max_roi_size);
+  DEB_TRACE() << "Unflipped " << DEB_VAR1(currentRoi);
 
   if(!flip.x && ! flip.y)
     _resetFlip();
@@ -903,8 +1007,12 @@ void CtImage::setRotation(RotationMode rotation)
   Bin currentBin;
   getBin(currentBin);
 
-  const Size& max_roi_size = m_hw->getMaxRoiSize();
+  Size hw_max_roi_size = m_hw->getMaxRoiSize();
+  Size max_roi_size = hw_max_roi_size / m_sw->getBin();
+  DEB_TRACE() << DEB_VAR3(currentRoi, max_roi_size, hw_max_roi_size);
+  
   currentRoi = currentRoi.getUnrotated(currentRotation,max_roi_size);
+  DEB_TRACE() << "Unrotated " << DEB_VAR1(currentRoi);
 
   m_sw->setRotation(rotation);
 
@@ -942,6 +1050,14 @@ void CtImage::resetBin()
 
 	Bin bin(1,1); 
 	setBin(bin);
+}
+
+void CtImage::resetBinMode()
+{
+	DEB_MEMBER_FUNCT();
+
+	BinMode bin_mode = lima::BinMode::Bin_Sum;
+	setBinMode(bin_mode);
 }
 
 void CtImage::resetRoi() 
@@ -1000,6 +1116,15 @@ void CtImage::getBin(Bin& bin) const
 		bin= m_sw->getBin();
 
 	DEB_RETURN() << DEB_VAR1(bin);
+}
+
+void CtImage::getBinMode(BinMode &bin_mode) const
+{
+	DEB_MEMBER_FUNCT();
+
+	bin_mode = m_sw->getBinMode();
+
+	DEB_RETURN() << DEB_VAR1(bin_mode);
 }
 
 void CtImage::getRoi(Roi& roi) const

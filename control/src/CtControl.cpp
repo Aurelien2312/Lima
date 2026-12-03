@@ -110,7 +110,7 @@ public:
   _AbortAcqCallback(CtControl &ctrl) :
     TaskEventCallback(),_ctrl(ctrl) {}
   
-  virtual void finished(Data &aData)
+  virtual void finished(Data &/*aData*/)
   {
     _ctrl.stopAcq();
   }
@@ -154,7 +154,7 @@ class CtControl::ImageStatusThread : public Thread
   DEB_CLASS_NAMESPC(DebModControl, "ImageStatusThread", "CtControl");
 
 public:
-  ImageStatusThread(Cond& cond, ImageStatusCallback *cb);
+  ImageStatusThread(ImageStatusCallback *cb);
   ~ImageStatusThread();
 
   ImageStatusCallback *cb()
@@ -172,21 +172,22 @@ protected:
   
 private:
   struct ChangeEvent {
+
+    ChangeEvent() : force(false), finished(NULL) {}
     ImageStatus status;
     bool force;
     bool *finished;
   };
   
-  Cond& m_cond;
+  Cond m_cond;
   ImageStatusCallback *m_cb;
   ImageStatus m_last_status;
   std::list<ChangeEvent *> m_event_list;
   bool m_waiting;
 };
 
-CtControl::ImageStatusThread::ImageStatusThread(Cond& cond, 
-						ImageStatusCallback *cb)
-  : m_cond(cond), m_cb(cb), m_waiting(false)
+CtControl::ImageStatusThread::ImageStatusThread(ImageStatusCallback *cb)
+  : m_cb(cb), m_waiting(false)
 {
   DEB_CONSTRUCTOR();
   start();
@@ -226,7 +227,7 @@ void CtControl::ImageStatusThread::imageStatusChanged(const ImageStatus& status,
     return;
   }
 
-  volatile bool finished = false;
+  bool finished = false;
   ChangeEvent *event = new ChangeEvent;
   event->status = status;
   event->force = force;
@@ -259,6 +260,7 @@ void CtControl::ImageStatusThread::threadFunction()
 
   while (true) {
     while (m_event_list.empty()) {
+      // only broadcast if m_waiting changed
       if (!m_waiting) {
 	m_waiting = true;
 	m_cond.broadcast();
@@ -274,10 +276,11 @@ void CtControl::ImageStatusThread::threadFunction()
     if (!event)
       break;
 
-    lock.unlock();
-    DEB_TRACE() << "Calling callback: " << DEB_VAR1(event->status);
-    m_cb->imageStatusChanged(event->status);
-    lock.lock();
+    {
+      AutoMutexUnlock u(lock);
+      DEB_TRACE() << "Calling callback: " << DEB_VAR1(event->status);
+      m_cb->imageStatusChanged(event->status);
+    }
 
     if (event->finished) {
       *event->finished = true;
@@ -287,7 +290,6 @@ void CtControl::ImageStatusThread::threadFunction()
     delete event;
   }
 
-  m_waiting = false;
   m_cond.broadcast();
 }
 
@@ -313,12 +315,18 @@ CtControl::CtControl(HwInterface *hw) :
   m_op_int_active(false),
   m_op_ext_link_task_active(false),
   m_op_ext_sink_task_active(false),
+  m_images_acquired(CtControl::ltData()),
   m_base_images_ready(CtControl::ltData()),
   m_images_ready(CtControl::ltData()),
+  m_images_compressed(CtControl::ltData()),
   m_images_saved(CtControl::ltData()),
+  m_last_image_compressed(-1),
   m_images_buffer_size(16),
   m_policy(All), m_ready(false),
-  m_autosave(false), m_running(false),
+  m_autosave(false),
+  m_saving_compression(false),
+  m_saving_nb_zbuffers(0),
+  m_running(false),
   m_reconstruction_cbk(NULL),
   m_prepare_timeout(2)
 {
@@ -387,17 +395,28 @@ CtControl::CtControl(HwInterface *hw) :
 CtControl::~CtControl()
 {
   DEB_DESTRUCTOR();
+  
+  Status aStatus;
+  getStatus(aStatus);
+  if(aStatus.AcquisitionStatus == AcqRunning)
+  {
+    DEB_WARNING() << "Acquisition is still running, stopping acquisition";
+    stopAcq();
+  }
 
   DEB_TRACE() << "Waiting for all threads to finish their tasks";
   PoolThreadMgr& pool_thread_mgr = PoolThreadMgr::get();
   pool_thread_mgr.wait();
 
-  for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
-      i != m_img_status_thread_list.end();++i)
-    {
-      (*i)->cb()->setImageStatusCallbackGen(NULL);
-      delete *i;
-    }
+  {
+    ReadWriteLock::WriteGuard guard(m_img_status_thread_list_lock);
+    for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
+	i != m_img_status_thread_list.end();++i)
+      {
+	(*i)->cb()->setImageStatusCallbackGen(NULL);
+	delete *i;
+      }
+  }
 
   if(m_reconstruction_cbk)
     {
@@ -428,6 +447,11 @@ CtControl::~CtControl()
   delete m_soft_op_error_handler;
 }
 
+TaskMgr::EventCallback *CtControl::getSoftOpErrorHandler()
+{
+  return m_soft_op_error_handler;
+}
+
 void CtControl::setApplyPolicy(ApplyPolicy policy)
 {
   DEB_MEMBER_FUNCT();
@@ -449,44 +473,85 @@ void CtControl::prepareAcq()
 {
   DEB_MEMBER_FUNCT();
 
-  ImageStatusThreadList::iterator i, end = m_img_status_thread_list.end();
-  for (i = m_img_status_thread_list.begin(); i != end; ++i)
-    if (!(*i)->waitIdle(m_prepare_timeout))
-      THROW_CTL_ERROR(Error) << "ImageStatusCallback still active after "
-			     << m_prepare_timeout << " sec";
+  {
+    ReadWriteLock::ReadGuard guard(m_img_status_thread_list_lock);
+    ImageStatusThreadList::iterator i, end = m_img_status_thread_list.end();
+    for (i = m_img_status_thread_list.begin(); i != end; ++i)
+      if (!(*i)->waitIdle(m_prepare_timeout))
+	THROW_CTL_ERROR(Error) << "ImageStatusCallback still active after "
+			       << m_prepare_timeout << " sec";
+  }
 
   Status aStatus;
   getStatus(aStatus);
 
   if(aStatus.AcquisitionStatus == AcqRunning)
-    THROW_CTL_ERROR(Error) << "Acquisition not finished";
+  {
+    if (m_running)
+      THROW_CTL_ERROR(Error) << "Acquisition not finished";
+    else
+      THROW_CTL_ERROR(Error) << "Previous acquisition still being processed/saved: "
+                             << "wait for completion, or call abortAcq() to discard pending images";
+  }
 
   if(aStatus.AcquisitionStatus == AcqConfig)
     THROW_CTL_ERROR(Error) << "Configuration not finished";
+
+  {
+    AutoMutex aLock(m_cond.mutex());
+    m_ready= false; // prevent calling startAcq before full preparation
+  }
 
   //Abort previous acquisition tasks
   PoolThreadMgr::get().abort();
   m_ct_saving->_resetReadyFlag();
 
-  resetStatus(false);
+  // reset acq status without notifying callbacks
+  resetStatus(true);
   
   //Clear all re-ordered image counters
-  m_images_ready.clear();
+  m_images_acquired.clear();
   m_base_images_ready.clear();
-  m_images_buffer.clear();
+  m_images_ready.clear();
+  m_images_compressed.clear();
   m_images_saved.clear();
+  m_images_buffer.clear();
 
-  //Clear common header
+  //Clear saving: common & frame headers, ZBuffers and statistics
   m_ct_saving->resetInternalCommonHeader();
+  m_ct_saving->clear();
 
-  DEB_TRACE() << "Apply hardware bin/roi";
-  m_ct_image->applyHard();
+  // Acq params can change Image params (like bit depth) iterate until size invariance
+  const int max_nb_iterations = 3;
+  for (int retry = 0; retry < max_nb_iterations; ++retry) {
+    DEB_TRACE() << "Apply hardware bin/roi";
+    m_ct_image->applyHard();
 
+    FrameDim prev_dim;
+    m_ct_image->getImageDim(prev_dim);
+    
+    DEB_TRACE() << "Apply Acquisition Parameters";
+    m_ct_acq->apply(m_policy, this);
+
+    FrameDim new_dim;
+    m_ct_image->getImageDim(new_dim);
+    
+    if (new_dim == prev_dim)
+      break;
+    else if (retry == max_nb_iterations - 1)
+      THROW_CTL_ERROR(Error) << "CtImage/CtAcquisition did not converge after "
+			     << retry << " retries";
+  }
+
+  AcqMode mode;
+  m_ct_acq->getAcqMode(mode);
+
+  DEB_TRACE() << "Clear Accumulation buffers";
+  m_ct_accumulation->clear();
+  
   DEB_TRACE() << "Setup Acquisition Buffers";
   m_ct_buffer->setup(this);
-
-  DEB_TRACE() << "Apply Acquisition Parameters";
-  m_ct_acq->apply(m_policy, this);
+  m_ct_buffer->getNumber(m_nb_buffers);
 
   DEB_TRACE() << "Apply Shutter Parameters";
   m_ct_shutter->apply();
@@ -495,9 +560,12 @@ void CtControl::prepareAcq()
   m_ct_accumulation->prepare();
 
   DEB_TRACE() << "Prepare Saving if needed";
-  m_ct_saving->_prepare(*this);
+  m_ct_saving->_prepare();
   m_autosave= m_ct_saving->hasAutoSaveMode();
-  m_ready= true;
+  m_saving_compression= m_ct_saving->_needParallelCompression();
+  int nb_zbuffers;
+  m_ct_saving->getNbZBuffers(nb_zbuffers);
+  m_saving_nb_zbuffers = (nb_zbuffers > 0) ? nb_zbuffers : m_nb_buffers;
 
   DEB_TRACE() << "Prepare Hardware for Acquisition";
   m_hw->prepareAcq();
@@ -538,14 +606,14 @@ void CtControl::prepareAcq()
   else
     m_op_ext->setEndSinkTaskCallback(NULL);
 
+  m_ct_image->getImageDim(m_last_frame_dim);
+  m_ct_image->getHwImageDim(m_last_hw_frame_dim);
+
 #ifdef WITH_SPS_IMAGE
   m_display_active_flag = m_ct_sps_image->isActive();
   if(m_display_active_flag)
   {
-    FrameDim dim;
-    m_ct_image->getImageDim(dim);
-    
-    m_ct_sps_image->prepare(dim);
+    m_ct_sps_image->prepare(m_last_frame_dim);
   }
 #endif
   m_ct_video->_prepareAcq();
@@ -563,15 +631,31 @@ void CtControl::prepareAcq()
 #endif
       m_ct_video->isActive()))
     THROW_CTL_ERROR(Error) << "Can't have any software operation if Hardware saving is active";
+
+  // reset status and notify callbacks
+  resetStatus(false);
+  
+  AutoMutex aLock(m_cond.mutex());
+  m_ready= true;
 }
 
 void CtControl::startAcq()
 {
   DEB_MEMBER_FUNCT();
 
+  AutoMutex aLock(m_cond.mutex());
+
+  HwInterface::Status aHwStatus;
+
+  // In case of multi trigger acquisition (startAcq used as trigger command), the acquisition might have failed
+  // so check Hw status early
+  m_hw->getStatus(aHwStatus);
+  if(m_status.AcquisitionStatus == AcqFault || aHwStatus.acq == AcqFault)
+      THROW_CTL_ERROR(Error) << "Can't process startAcq: Acquisition is in fault";
+
   if (!m_ready)
-	THROW_CTL_ERROR(Error) << "Run prepareAcq before starting acquisition";
-  m_running = true;
+    THROW_CTL_ERROR(Error) << "Run prepareAcq before starting acquisition";
+
   TrigMode trigMode;
   m_ct_acq->getTriggerMode(trigMode);
 
@@ -580,10 +664,8 @@ void CtControl::startAcq()
   else
     {
       //First check the detector is in Idle Stat
-      HwInterface::Status hwStatus;
-      m_hw->getStatus(hwStatus);
-      if(hwStatus.det != DetIdle)
-	THROW_CTL_ERROR(Error) << "Try to restart before detector is ready";
+      if ((aHwStatus.det != DetIdle) && (aHwStatus.det & DetWaitForTrigger == 0))
+        THROW_CTL_ERROR(Error) << "Try to restart before detector is ready. HW status is " << aHwStatus;
 
       //m_ready = false after the last image is triggerred
       int nbFrames4Acq;
@@ -592,25 +674,60 @@ void CtControl::startAcq()
       m_ready = m_status.ImageCounters.LastImageAcquired != nbFrames4Acq;
     }
 
-  AutoMutex aLock(m_cond.mutex());
-
-  m_ct_video->_startAcqTime();
-  m_hw->startAcq();
+  bool was_running = m_running;
+  m_running = true;
   m_status.AcquisitionStatus = AcqRunning;
-  DEB_TRACE() << "Hardware Acquisition started";
+
+  if (!was_running)
+    m_ct_video->_startAcqTime();
+
+  aLock.unlock();
+
+  try {
+    m_hw->startAcq();
+    DEB_TRACE() << "Hardware Acquisition started";
+  } catch (...) {
+    DEB_ERROR() << "HwInterface::startAcq failed!";
+    _stopAcq(true);
+    throw;
+  }
 }
  
 void CtControl::stopAcq()
 {
   DEB_MEMBER_FUNCT();
 
-  m_hw->stopAcq();
-  m_ready = false;
-  m_running = false;
-  DEB_TRACE() << "Hardware Acquisition Stopped";
-  _calcAcqStatus();
-  m_ct_saving->_stop(*this);
+  try {
+    m_hw->stopAcq();
+    DEB_TRACE() << "Hardware Acquisition stopped";
+  } catch (...) {
+    DEB_ERROR() << "HwInterface::stopAcq failed!";
+    _stopAcq(true);
+    throw;
+  }
+
+  _stopAcq(false);
 }
+
+void CtControl::_stopAcq(bool faulty_acq)
+{
+  DEB_MEMBER_FUNCT();
+  DEB_PARAM() << DEB_VAR1(faulty_acq);
+
+  m_ct_accumulation->stop();
+
+  {
+    AutoMutex aLock(m_cond.mutex());
+    m_ready = false;
+    m_running = false;
+    if (faulty_acq)
+      m_status.AcquisitionStatus = AcqFault;
+  }
+
+  _calcAcqStatus();
+  m_ct_saving->_stop();
+}
+
 /** @brief stop an acquisition and purge all pending tasks.
  */
 void CtControl::abortAcq()
@@ -641,28 +758,41 @@ void CtControl::getStatus(Status& status) const
     status.AcquisitionStatus = AcqFault;
   else if(status.AcquisitionStatus == AcqReady)
     status.AcquisitionStatus = aHwStatus.acq;
+    
+  DEB_RETURN() << DEB_VAR1(status);
 }
 
-/** @brief aborts an acquisiton from a callback thread: it's safe to call 
- *  from a HW thread. Creates a dummy task that calls stopAcq()
+/** @brief This function is DEPRECATED. Use stopAcqAsync instead
  */
 
 void CtControl::abortAcq(AcqStatus acq_status, ErrorCode error_code, 
 			 Data& data, bool ctrl_mutex_locked)
 {
   DEB_MEMBER_FUNCT();
+  DEB_WARNING() << "This function is deprecated! Use stopAcqAsync instead";
+  if (ctrl_mutex_locked)
+    THROW_CTL_ERROR(InvalidValue) << DEB_VAR1(ctrl_mutex_locked);
+  stopAcqAsync(acq_status, error_code, data);
+}
 
-  if (!ctrl_mutex_locked)
-    m_cond.mutex().lock();
+/** @brief aborts an acquisiton from a callback thread: it's safe to call 
+ *  from a HW thread. Creates a dummy task that calls stopAcq() and waits
+ *  for all buffers to be released
+ */
 
-  bool status_change = (m_status.AcquisitionStatus != acq_status);
-  if (status_change) {
-    m_status.AcquisitionStatus = acq_status;
-    m_status.Error = error_code;
+void CtControl::stopAcqAsync(AcqStatus acq_status, ErrorCode error_code,
+			     Data& data)
+{
+  DEB_MEMBER_FUNCT();
+
+  {
+    AutoMutex lock(m_cond.mutex());
+    bool status_change = (m_status.AcquisitionStatus != acq_status);
+    if (status_change) {
+      m_status.AcquisitionStatus = acq_status;
+      m_status.Error = error_code;
+    }
   }
-
-  if (!ctrl_mutex_locked)
-    m_cond.mutex().unlock();
 
   typedef SinkTaskBase AbortAcqTask;
   AbortAcqTask *abort_task = new AbortAcqTask();
@@ -679,44 +809,69 @@ void CtControl::abortAcq(AcqStatus acq_status, ErrorCode error_code,
 }
 
 
+/** @brief notify ImageStatusThreads of new ImageCounters.
+ *  If force is true, the event is not ignored
+ */
+void CtControl::_updateImageStatusThreads(bool force)
+{
+  DEB_MEMBER_FUNCT();
+  
+  ImageStatus status;
+  {
+    AutoMutex aLock(m_cond.mutex());
+    status = m_status.ImageCounters;
+  }
+
+  ReadWriteLock::ReadGuard guard(m_img_status_thread_list_lock);
+  for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
+      i != m_img_status_thread_list.end();++i)
+    (*i)->imageStatusChanged(status, force);
+}
+
+
 /** @brief an event arrived, calc the new status
  */
 void CtControl::_calcAcqStatus()
 {
   DEB_MEMBER_FUNCT();
-
+  
   AutoMutex aLock(m_cond.mutex());
-  if(m_status.AcquisitionStatus == AcqRunning)
-    {
-      const ImageStatus &anImageCnt = m_status.ImageCounters;
-      int acq_nb_frames;
-      m_ct_acq->getAcqNbFrames(acq_nb_frames);
-      if((!m_running ||
-	  anImageCnt.LastImageAcquired == (acq_nb_frames - 1)) && // we reach the nb frames asked
-	 anImageCnt.LastImageAcquired == anImageCnt.LastImageReady && // processing has finished
-	 (!m_op_ext_sink_task_active || 
-	  anImageCnt.LastCounterReady == anImageCnt.LastImageAcquired)) // ext counters
-	{
-	  if(m_autosave)
-	    {
-	      // Saving is finished
-	      if(anImageCnt.LastImageAcquired == anImageCnt.LastImageSaved)
-		m_status.AcquisitionStatus = AcqReady;
-	    }
-	  else
-	    m_status.AcquisitionStatus = AcqReady;
-	  DEB_TRACE() << DEB_VAR1(m_status);
-	}
 
-      if (!m_img_status_thread_list.empty() && 
-	  (m_status.AcquisitionStatus != AcqRunning)) {
-	aLock.unlock();
-	for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
-	    i != m_img_status_thread_list.end();++i)
-	  (*i)->imageStatusChanged(m_status.ImageCounters, 1);
-	return;
-      }
-    }
+  AcqStatus& acq_status = m_status.AcquisitionStatus;
+  DEB_TRACE() << DEB_VAR2(acq_status, m_running);
+  if((acq_status != AcqRunning) && (acq_status != AcqFault))
+    return;
+
+  const ImageStatus& img_cntrs = m_status.ImageCounters;
+  int acq_nb_frames;
+  m_ct_acq->getAcqNbFrames(acq_nb_frames);
+
+  bool endless = (acq_nb_frames == 0);
+  if(m_running && endless)
+    return;
+
+  long last_frame = (m_running ? (acq_nb_frames - 1) : img_cntrs.LastImageAcquired);
+  DEB_TRACE() << DEB_VAR2(last_frame, img_cntrs);
+
+  bool hw_acq_end = (img_cntrs.LastImageAcquired == last_frame);
+  bool img_op_end = (img_cntrs.LastImageReady == last_frame);
+  bool cnt_op_end = (!m_op_ext_sink_task_active ||
+		     (img_cntrs.LastCounterReady == last_frame));
+  bool save_end = (!m_autosave || (img_cntrs.LastImageSaved == last_frame));
+  bool acq_end = (hw_acq_end && img_op_end && cnt_op_end && save_end);
+
+  DEB_TRACE() << DEB_VAR5(hw_acq_end, img_op_end, cnt_op_end, save_end, acq_end);
+
+  if(!acq_end)
+    return;
+
+  if(acq_status == AcqRunning)
+    acq_status = AcqReady;
+  DEB_TRACE() << DEB_VAR1(m_status);
+
+  aLock.unlock();
+
+  _updateImageStatusThreads(true);
 }
 
 void CtControl::getImageStatus(ImageStatus& status) const
@@ -751,13 +906,11 @@ void CtControl::readBlock(Data &aReturnData,long frameNumber,long readBlockLen,
   DEB_MEMBER_FUNCT();
   DEB_PARAM() << DEB_VAR3(frameNumber, readBlockLen, baseImage);
 
-  FrameDim imgDim;
-  m_ct_image->getImageDim(imgDim);
-
   int concatNbFrames = 1;
 
-  AutoMutex aLock(m_cond.mutex());
-  ImageStatus &imgStatus = m_status.ImageCounters;
+  ImageStatus imgStatus;
+  getImageStatus(imgStatus);
+
   long lastFrame;
   if (m_op_ext_link_task_active && !baseImage) {
     lastFrame = imgStatus.LastImageReady;
@@ -771,18 +924,11 @@ void CtControl::readBlock(Data &aReturnData,long frameNumber,long readBlockLen,
 
       AcqMode acqMode;
       m_ct_acq->getAcqMode(acqMode);
-      //Authorize to read the current frame in Accumulation Mode
-      int acq_nb_frames;
-      m_ct_acq->getAcqNbFrames(acq_nb_frames);
-      if (acqMode == Accumulation && lastFrame < acq_nb_frames - 1)
-	++lastFrame;
 
       // Only read multiple frames in one block if not software ROI
       if (acqMode == Concatenation) {
-	FrameDim hwImgDim;
-	m_ct_image->getHwImageDim(hwImgDim);
-	if (hwImgDim == imgDim)
-	  m_ct_acq->getConcatNbFrames(concatNbFrames);
+        if (m_last_hw_frame_dim == m_last_frame_dim)
+          m_ct_acq->getConcatNbFrames(concatNbFrames);
       }
     }
   }
@@ -793,7 +939,6 @@ void CtControl::readBlock(Data &aReturnData,long frameNumber,long readBlockLen,
       THROW_CTL_ERROR(Error) << "Frame(s) not available yet";
   } else if (frameNumber + readBlockLen - 1 > lastFrame)
     THROW_CTL_ERROR(Error) << "Frame(s) not available yet";
-  aLock.unlock();
 
   bool one_block = (readBlockLen == 1);
   if (concatNbFrames > 1) {
@@ -817,9 +962,9 @@ void CtControl::readBlock(Data &aReturnData,long frameNumber,long readBlockLen,
     Data auxData;
     readOneImageBuffer(auxData, frameNumber, nbFrames, baseImage);
 
-    int imageSize = imgDim.getMemSize();
+    int imageSize = m_last_frame_dim.getMemSize();
     if (imageSize * nbFrames > auxData.size())
-      THROW_CTL_ERROR(Error) << "Roi dim (" << imgDim << ") * "
+      THROW_CTL_ERROR(Error) << "Roi dim (" << m_last_frame_dim << ") * "
 			     << "nbFrames (" << nbFrames << ") > "
 			     << "HwBuffer dim (" << auxData.size() << "): "
 			     << DEB_VAR1(auxData);
@@ -831,6 +976,7 @@ void CtControl::readBlock(Data &aReturnData,long frameNumber,long readBlockLen,
 	aReturnData = auxData;
 	Buffer *buffer = new Buffer(imageSize * readBlockLen);
 	aReturnData.setBuffer(buffer);
+	buffer->unref();
 	if (readBlockLen > 1) {
 	  if (aReturnData.dimensions.size() == 2)
 	    aReturnData.dimensions.push_back(readBlockLen);
@@ -844,6 +990,7 @@ void CtControl::readBlock(Data &aReturnData,long frameNumber,long readBlockLen,
     }
 
     framesRead += nbFrames;
+    frameNumber += nbFrames;
   }
 
   DEB_RETURN() << DEB_VAR1(aReturnData);
@@ -859,43 +1006,42 @@ void CtControl::readOneImageBuffer(Data &aReturnData,long frameNumber,
   if(m_op_ext_link_task_active && !baseImage)
     {
       std::map<int,Data>::iterator i = m_images_buffer.find(frameNumber);
-      if(i != m_images_buffer.end())
-	aReturnData = i->second;
-      else
+      if(i == m_images_buffer.end())
 	{
 	  if(frameNumber < m_status.ImageCounters.LastImageReady - m_images_buffer_size)
 	    THROW_CTL_ERROR(Error) << "Frame no more available";
 	  else
 	    THROW_CTL_ERROR(Error) << "Frame not available yet";
 	}
+      aReturnData = i->second;
+      DEB_RETURN() << DEB_VAR1(aReturnData);
+      return;
     }
-  else
-    {
-      aLock.unlock();
-      CtSaving::ManagedMode savingManagedMode;
-      m_ct_saving->getManagedMode(savingManagedMode);
-      if((savingManagedMode == CtSaving::Hardware) && !baseImage) {
-	m_ct_saving->_ReadImage(aReturnData,frameNumber);
-      } else {
-	m_ct_buffer->getFrame(aReturnData,frameNumber,readBlockLen);
-	// if the processing is not in place,
-	// the processed buffer is lost.
-	// need to re-do the internal processing
-	if(!m_hw->firstProcessingInPlace())
-	  {
-	    TaskMgr mgr;
-	    mgr.setInputData(aReturnData);
-	    int stage = 0;
-	    m_op_int->addTo(mgr,stage,false);
-	    if(stage)
-	      aReturnData = mgr.syncProcess();
-	  }
-	FrameDim imgDim;
-	m_ct_image->getImageDim(imgDim);
-	aReturnData.dimensions[0] = imgDim.getSize().getWidth();
-	aReturnData.dimensions[1] = imgDim.getSize().getHeight();
+  aLock.unlock();
+
+  CtSaving::ManagedMode savingManagedMode;
+  m_ct_saving->getManagedMode(savingManagedMode);
+  if((savingManagedMode == CtSaving::Hardware) && !baseImage) {
+    m_ct_saving->_ReadImage(aReturnData,frameNumber);
+  } else {
+    m_ct_buffer->getFrame(aReturnData,frameNumber,readBlockLen);
+    // if the processing is not in place, the processed buffer is lost.
+    // need to re-do the internal processing. Except for the accumulation
+    // mode: accumulated images are already processed
+    AcqMode acqMode;
+    m_ct_acq->getAcqMode(acqMode);
+    if(!m_hw->firstProcessingInPlace() && (acqMode != Accumulation))
+      {
+	TaskMgr mgr;
+	mgr.setInputData(aReturnData);
+	int stage = 0;
+	m_op_int->addTo(mgr,stage,false,true);
+	if(stage)
+	  aReturnData = mgr.syncProcess();
       }
-    }
+    aReturnData.dimensions[0] = m_last_frame_dim.getSize().getWidth();
+    aReturnData.dimensions[1] = m_last_frame_dim.getSize().getHeight();
+  }
 
   DEB_RETURN() << DEB_VAR1(aReturnData);
 }
@@ -955,21 +1101,31 @@ void CtControl::reset()
   m_ct_sps_image->reset();
 #endif
   resetStatus(false);
-  m_status.AcquisitionStatus = AcqReady;
 }
 
 void CtControl::resetStatus(bool only_acq_status)
 {
   DEB_MEMBER_FUNCT();
   DEB_TRACE() << "Reseting the status";
+  AutoMutex aLock(m_cond.mutex());
   if (only_acq_status) {
     m_status.AcquisitionStatus = AcqReady;
-  } else {
-    m_status.reset();
-    for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
-	i != m_img_status_thread_list.end();++i)
-      (*i)->imageStatusChanged(m_status.ImageCounters, 1);
+    return;
   }
+  m_status.reset();
+  m_last_image_compressed = -1;
+  aLock.unlock();
+  _updateImageStatusThreads(true);
+}
+
+inline bool CtControl::_mustSkipProcessing(Data& data, AutoMutex& l)
+{
+  DEB_MEMBER_FUNCT();
+  DEB_PARAM() << DEB_VAR2(data, m_running);
+  ImageStatus &imgStatus = m_status.ImageCounters;
+  bool skip = !m_running && (data.frameNumber > imgStatus.LastImageAcquired);
+  DEB_RETURN() << DEB_VAR1(skip);
+  return skip;
 }
 
 bool CtControl::newFrameReady(Data& fdata)
@@ -979,40 +1135,40 @@ bool CtControl::newFrameReady(Data& fdata)
 
   DEB_TRACE() << "Frame acq.nb " << fdata.frameNumber << " received";
 
-  bool aContinueFlag = true;
-  AutoMutex aLock(m_cond.mutex());
-  if(_checkOverrun(fdata))
-    aContinueFlag = false;// Stop Acquisition on overun
+  {
+    AutoMutex aLock(m_cond.mutex());
+    DEB_TRACE() << DEB_VAR1(m_running);
+    if(_mustSkipProcessing(fdata, aLock) || _checkOverrun(fdata, aLock))
+      return false;// Stop HW Acquisition on stop / overrun
+
+    ImageStatus &imgStatus = m_status.ImageCounters;
+    imgStatus.LastImageAcquired = _increment_image_cnt(fdata,
+						       imgStatus.LastImageAcquired,
+						       m_images_acquired);
+  }
+
+  TaskMgr *mgr = new TaskMgr();
+  mgr->setEventCallback(m_soft_op_error_handler);
+  mgr->setInputData(fdata);
+
+  int internal_stage = 0;
+  if (!m_ct_buffer->isAccumulationActive())
+    m_op_int->addTo(*mgr, internal_stage);
+
+  int last_link,last_sink;
+  m_op_ext->addTo(*mgr, internal_stage, last_link, last_sink);
+
+  if (internal_stage || (last_link >= 0) || (last_sink >= 0))
+    PoolThreadMgr::get().addProcess(mgr);
   else
-    {
-      m_status.ImageCounters.LastImageAcquired= fdata.frameNumber;
-      aLock.unlock();
-  
-      TaskMgr *mgr = new TaskMgr();
-      mgr->setEventCallback(m_soft_op_error_handler);
-      mgr->setInputData(fdata);
+    delete mgr;
+  if (!internal_stage)
+    newBaseImageReady(fdata);
 
-      int internal_stage = 0;
-      if (!m_ct_buffer->isAccumulationActive())
-	m_op_int->addTo(*mgr, internal_stage);
-  
-      int last_link,last_sink;
-      m_op_ext->addTo(*mgr, internal_stage, last_link, last_sink);
+  _updateImageStatusThreads(false);
+  _calcAcqStatus();
 
-      if (internal_stage || (last_link >= 0) || (last_sink >= 0))
-	PoolThreadMgr::get().addProcess(mgr);
-      else
-	delete mgr;
-      if (!internal_stage)
-	newBaseImageReady(fdata);
-
-    for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
-	i != m_img_status_thread_list.end();++i)
-      (*i)->imageStatusChanged(m_status.ImageCounters);
-      _calcAcqStatus();
-    }
-
-  return aContinueFlag;
+  return true;
 }
 
 void CtControl::newBaseImageReady(Data &aData)
@@ -1021,6 +1177,10 @@ void CtControl::newBaseImageReady(Data &aData)
   DEB_PARAM() << DEB_VAR1(aData);
 
   AutoMutex aLock(m_cond.mutex());
+
+  if(_mustSkipProcessing(aData, aLock))
+    return;
+
   ImageStatus &imgStatus = m_status.ImageCounters;
   imgStatus.LastBaseImageReady = _increment_image_cnt(aData,imgStatus.LastBaseImageReady,
 						      m_base_images_ready);
@@ -1041,10 +1201,7 @@ void CtControl::newBaseImageReady(Data &aData)
         (source == CtVideo::LAST_IMAGE && !m_op_ext_link_task_active))
     m_ct_video->frameReady(aData);
 
-  for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
-      i != m_img_status_thread_list.end();++i)
-      (*i)->imageStatusChanged(m_status.ImageCounters);
-
+  _updateImageStatusThreads(false);
   _calcAcqStatus();
 }
 
@@ -1054,6 +1211,9 @@ void CtControl::newImageReady(Data &aData)
   DEB_PARAM() << DEB_VAR1(aData);
 
   AutoMutex aLock(m_cond.mutex());
+
+  if(_mustSkipProcessing(aData, aLock))
+    return;
 
   ImageStatus &imgStatus = m_status.ImageCounters;
   imgStatus.LastImageReady = _increment_image_cnt(aData,imgStatus.LastImageReady,
@@ -1073,16 +1233,18 @@ void CtControl::newImageReady(Data &aData)
   if(source == CtVideo::LAST_IMAGE)
     m_ct_video->frameReady(aData);
 
-  for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
-      i != m_img_status_thread_list.end();++i)
-    (*i)->imageStatusChanged(m_status.ImageCounters);
+  _updateImageStatusThreads(false);
   _calcAcqStatus();
 }
 
-void CtControl::newCounterReady(Data&)
+void CtControl::newCounterReady(Data& aData)
 {
   DEB_MEMBER_FUNCT();
   AutoMutex aLock(m_cond.mutex());
+
+  if(_mustSkipProcessing(aData, aLock))
+    return;
+  
   ++m_status.ImageCounters.LastCounterReady;
   aLock.unlock();
   _calcAcqStatus();
@@ -1091,9 +1253,10 @@ void CtControl::newCounterReady(Data&)
  */
 
 long CtControl::_increment_image_cnt(Data& aData,
-				     long image_cnt,SortedDataType& cnt)
+				     long image_cnt,SortedDataType& cnt,
+				     long step)
 {
-  long expectedImageCnt = image_cnt + 1;
+  long expectedImageCnt = image_cnt + step;
   if(aData.frameNumber != expectedImageCnt)
     {
       cnt.insert(aData);
@@ -1103,12 +1266,30 @@ long CtControl::_increment_image_cnt(Data& aData,
   while(!cnt.empty())
     {
       SortedDataType::iterator i = cnt.begin();
-      if(i->frameNumber != expectedImageCnt + 1)
+      if(i->frameNumber != expectedImageCnt + step)
 	break;
       expectedImageCnt = i->frameNumber;
       cnt.erase(i);
     }
   return expectedImageCnt;
+}
+
+/** @brief inc the compressed counter.
+ *  @see newImageReady
+*/
+void CtControl::newImageCompressed(Data &data)
+{
+  DEB_MEMBER_FUNCT();
+
+  AutoMutex aLock(m_cond.mutex());
+
+  m_last_image_compressed = _increment_image_cnt(data,m_last_image_compressed,
+						 m_images_compressed);
+  aLock.unlock();
+
+  // TODO: activate when ImageStatus includes LastImageCompressed
+  // _updateImageStatusThreads(false);
+  // _calcAcqStatus();
 }
 
 /** @brief inc the save counter.
@@ -1118,24 +1299,41 @@ long CtControl::_increment_image_cnt(Data& aData,
 void CtControl::newImageSaved(Data &data)
 {
   DEB_MEMBER_FUNCT();
+
   CtSaving::ManagedMode savingManagedMode;
   m_ct_saving->getManagedMode(savingManagedMode);
+  unsigned long frames_per_callback = 1;
+  if(savingManagedMode == CtSaving::Hardware) {
+    m_ct_saving->getFramesPerFile(frames_per_callback);
+    int extra_frames = (data.frameNumber + 1) % frames_per_callback;
+    if (extra_frames > 0)
+      frames_per_callback = extra_frames;
+  }
+  // In Manual mode the client chooses which frames to save, possibly
+  // skipping some of them: there is no contiguous sequence to follow.
+  // Frames are written one at a time, report the last one written.
+  bool manual_saving = ((savingManagedMode == CtSaving::Software) &&
+			(m_ct_saving->getAcqSavingMode() == CtSaving::Manual));
+
   AutoMutex aLock(m_cond.mutex());
   ImageStatus &imgStatus = m_status.ImageCounters;
-  imgStatus.LastImageSaved = _increment_image_cnt(data,imgStatus.LastImageSaved,
-						  m_images_saved);
 
+  if (manual_saving)
+    imgStatus.LastImageSaved = data.frameNumber;
+  else
+    imgStatus.LastImageSaved = _increment_image_cnt(data,imgStatus.LastImageSaved,
+						    m_images_saved,
+						    frames_per_callback);
   if(savingManagedMode == CtSaving::Hardware)
     {
-      m_status.ImageCounters.LastImageAcquired = m_status.ImageCounters.LastImageSaved;
-      m_status.ImageCounters.LastBaseImageReady = m_status.ImageCounters.LastImageSaved;
-      m_status.ImageCounters.LastImageReady = m_status.ImageCounters.LastImageSaved;
+      imgStatus.LastImageAcquired = imgStatus.LastImageSaved;
+      imgStatus.LastBaseImageReady = imgStatus.LastImageSaved;
+      imgStatus.LastImageReady = imgStatus.LastImageSaved;
     }
+
   aLock.unlock();
 
-  for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
-      i != m_img_status_thread_list.end();++i)
-    (*i)->imageStatusChanged(m_status.ImageCounters);
+  _updateImageStatusThreads(false);
   _calcAcqStatus();
 }
 
@@ -1161,10 +1359,16 @@ void CtControl::registerImageStatusCallback(ImageStatusCallback& cb)
   if(aStatus.AcquisitionStatus == AcqRunning)
     THROW_CTL_ERROR(Error) << "Can't register callback if acquisition is running";
 
-  ImageStatusThread *thread = new ImageStatusThread(m_cond, &cb);
-  AutoMutex aLock(m_cond.mutex());
+  ReadWriteLock::WriteGuard guard(m_img_status_thread_list_lock);
+  ImageStatusThreadList::iterator i, end = m_img_status_thread_list.end();
+  i = std::find_if(m_img_status_thread_list.begin(), end,
+		   [&cb] (ImageStatusThread *t) { return t->cb() == &cb; });
+  if(i != end)
+    THROW_CTL_ERROR(InvalidValue) << "ImageStatusCallback already registered";
+  AutoPtr<ImageStatusThread> thread = new ImageStatusThread(&cb);
   cb.setImageStatusCallbackGen(this);
   m_img_status_thread_list.push_back(thread);
+  thread.forget();
 }
 /** unregisterImageStatusCallback is not thread safe!!!
  */
@@ -1173,89 +1377,104 @@ void CtControl::unregisterImageStatusCallback(ImageStatusCallback& cb)
   DEB_MEMBER_FUNCT();
   DEB_PARAM() << DEB_VAR1(&cb);
 
-  Status aStatus;
-  getStatus(aStatus);
-  if(aStatus.AcquisitionStatus != AcqReady)
-    THROW_CTL_ERROR(Error) << "Can't unregister callback if acquisition is not idle";
+  ReadWriteLock::WriteGuard guard(m_img_status_thread_list_lock);
+  ImageStatusThreadList::iterator i, end = m_img_status_thread_list.end();
+  i = std::find_if(m_img_status_thread_list.begin(), end,
+		   [&cb] (ImageStatusThread *t) { return t->cb() == &cb; });
+  if(i == end) {
+    DEB_WARNING() << "Unregistering callback while destroying CtControl";
+    return;
+  }
 
-  AutoMutex aLock(m_cond.mutex());
-  bool found = false;
-  for(ImageStatusThreadList::iterator i = m_img_status_thread_list.begin();
-      i != m_img_status_thread_list.end();++i)
-    {
-      if((*i)->cb() == &cb)
-	{
-	  found = true;
-	  ImageStatusThread* status_thread = *i;
-	  m_img_status_thread_list.erase(i);
-	  cb.setImageStatusCallbackGen(NULL);
-	  aLock.unlock();
-	  delete status_thread;
-	  break;
-	}
-    }
-  
-  if (!found)
-    THROW_CTL_ERROR(InvalidValue) << "ImageStatusCallback not registered";
+  AutoPtr<ImageStatusThread> thread = *i; 
+  m_img_status_thread_list.erase(i);
+  cb.setImageStatusCallbackGen(NULL);
 }
 
 /** @brief this methode check if an overrun 
  *  @warning this methode is call under lock
  */
-bool CtControl::_checkOverrun(Data &aData)
+bool CtControl::_checkOverrun(Data& aData, AutoMutex& l)
 {
   DEB_MEMBER_FUNCT();
   if(m_status.AcquisitionStatus == AcqFault) return true;
 
   const ImageStatus &imageStatus = m_status.ImageCounters;
 
-  long imageToProcess = imageStatus.LastImageAcquired - 
-    imageStatus.LastBaseImageReady;
+  // ext ops are not in-place, relaxing hw buffer limit to LastImageReady
+  // if no ext ops, full processing chain needs orig hw buffer
+  bool full_chain = !m_op_ext_link_task_active;
 
-  long imageToSave =	imageStatus.LastImageAcquired -
-    imageStatus.LastImageSaved;
+  bool lastProcIsCounter = m_op_ext_sink_task_active && full_chain;
+  long lastProcessed = lastProcIsCounter ? imageStatus.LastCounterReady :
+    imageStatus.LastImageReady;
+  long imageToProcess = imageStatus.LastImageAcquired - lastProcessed;
 
-  long nb_buffers;
-  m_ct_buffer->getNumber(nb_buffers);
-  
-  CtSaving::SavingMode mode;
-  m_ct_saving->getSavingMode(mode);
+  long lastUsedForSave;
+  if(full_chain)
+    lastUsedForSave = m_saving_compression ? m_last_image_compressed :
+      imageStatus.LastImageSaved;
+  else
+    lastUsedForSave = imageStatus.LastImageReady;
+  long imageToSave = imageStatus.LastImageAcquired - lastUsedForSave;
+
+  long compressedToSave = !m_saving_compression ? 0 :
+    (m_last_image_compressed - imageStatus.LastImageSaved);
 
   bool overrunFlag = false;
   ErrorCode error_code = NoError;
-  if(imageToProcess >= nb_buffers) // Process overrun
+  if(imageToProcess >= m_nb_buffers) // Process overrun
     {
       overrunFlag = true;
       error_code = ProcessingOverun;
     }
-  else if(mode != CtSaving::Manual && imageToSave >= nb_buffers) // Save overrun
+  else if(m_autosave && imageToSave >= m_nb_buffers) // Save overrun
     {
       overrunFlag = true;
-      int first_to_save, last_to_save;
-      m_ct_saving->getSaveCounters(first_to_save, last_to_save);
+      int first_to_save = -1, last_to_save = -1;
+      if (m_autosave) {
+        AutoMutexUnlock u(l);
+        m_ct_saving->getSaveCounters(first_to_save, last_to_save);
+      }
+
       DEB_ERROR() << DEB_VAR2(first_to_save, last_to_save);
-      int frames_to_save = last_to_save - first_to_save + 1;
-      int frames_to_compress = imageStatus.LastBaseImageReady - last_to_save;
+      int frames_to_save;
+      if ((first_to_save == -1) && (last_to_save == -1))
+        frames_to_save = 0;
+      else
+        frames_to_save = last_to_save - first_to_save + 1;
+      int frames_to_compress = imageStatus.LastImageReady - last_to_save;
       bool slow_processing = frames_to_compress > frames_to_save;
       DEB_ERROR() << DEB_VAR2(frames_to_compress, frames_to_save);
       error_code = slow_processing ? ProcessingOverun : SaveOverun;
     }
+  else if(m_saving_compression && (compressedToSave >= m_saving_nb_zbuffers))
+    {
+      overrunFlag = true;
+      DEB_ERROR() << DEB_VAR2(compressedToSave, m_saving_nb_zbuffers);
+      error_code = SaveOverun;
+    }
 
-  DEB_PARAM() << DEB_VAR1(overrunFlag);
   if (overrunFlag) {
+    AutoMutexUnlock u(l);
     DEB_ERROR() << DEB_VAR2(m_status, error_code);
-    abortAcq(AcqFault, error_code, aData, true);
+    stopAcqAsync(AcqFault, error_code, aData);
   }
 
+  DEB_RETURN() << DEB_VAR1(overrunFlag);
   return overrunFlag;
 }
 // ----------------------------------------------------------------------------
 // Struct ImageStatus
 // ----------------------------------------------------------------------------
-CtControl::ImageStatus::ImageStatus()
+CtControl::ImageStatus::ImageStatus() :
+    LastImageAcquired(-1),
+    LastBaseImageReady(-1),
+    LastImageReady(-1),
+    LastImageSaved(-1),
+    LastCounterReady(-1)
 {
   DEB_CONSTRUCTOR();
-  reset();
 }
 
 CtControl::ImageStatus::ImageStatus(long lastImgAcq, long lastBaseImgReady,
@@ -1265,7 +1484,7 @@ CtControl::ImageStatus::ImageStatus(long lastImgAcq, long lastBaseImgReady,
     LastImageReady(lastImgReady), LastImageSaved(lastImgSaved),
     LastCounterReady(lastCntReady)
 {
-    DEB_CONSTRUCTOR();
+  DEB_CONSTRUCTOR();
 }
 
 void CtControl::ImageStatus::reset()

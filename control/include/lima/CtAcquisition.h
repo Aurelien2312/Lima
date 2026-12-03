@@ -33,10 +33,11 @@
 #include "lima/CtConfig.h"
 #include "lima/Debug.h"
 
-namespace lima 
-{	
-
-  class LIMACORE_API CtAcquisition 
+namespace lima
+{
+  /// This class control the acquisition of images given a hardware
+  /// interface.
+  class LIMACORE_API CtAcquisition
   {
     DEB_CLASS_NAMESPC(DebModControl,"Acquisition","Control");
     friend class CtControl;
@@ -170,8 +171,8 @@ namespace lima
       const char *name = "Unknown";
       switch(accTimeMode)
 	{
-	case CtAcquisition::Live: name = "Live";
-	case CtAcquisition::Real: name = "Real";
+	case CtAcquisition::Live: name = "Live"; break;
+	case CtAcquisition::Real: name = "Real"; break;
 	}
       return name;
     }
@@ -192,6 +193,19 @@ namespace lima
 	  throw LIMA_EXC(Control,InvalidValue,msg.str());
 	}
     }
+  inline std::ostream& operator<<(std::ostream& os,
+				  const CtAcquisition::AccTimeMode& mode)
+  {
+    return os << convert_2_string(mode);
+  }
+  inline std::istream& operator>>(std::istream& is,
+				  CtAcquisition::AccTimeMode& mode)
+  {
+    std::string s;
+    is >> s;
+    convert_from_string(s, mode);
+    return is;
+  }
   inline std::ostream& operator<<(std::ostream &os,const CtAcquisition::Parameters &params)
   {
     os << "<"
@@ -243,6 +257,14 @@ namespace lima
 				  const CtAcquisition::AutoExposureMode& mode)
   {
     return os << convert_2_string(mode);
+  }
+  inline std::istream& operator>>(std::istream& is,
+				  CtAcquisition::AutoExposureMode& mode)
+  {
+    std::string s;
+    is >> s;
+    convert_from_string(s, mode);
+    return is;
   }
 
   

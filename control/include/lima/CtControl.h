@@ -24,6 +24,8 @@
 
 #include <set>
 
+#include <lima/project_version.h>
+
 #include "lima/LimaCompatibility.h"
 #include "lima/ThreadUtils.h"
 
@@ -31,9 +33,10 @@
 
 #include "processlib/Data.h"
 #include "processlib/LinkTask.h"
+#include "processlib/TaskMgr.h"
 
 
-namespace lima 
+namespace lima
 {
 
   class CtAcquisition;
@@ -53,16 +56,8 @@ namespace lima
 #endif
   class SoftOpInternalMgr;
   class SoftOpExternalMgr;
-  /** @brief Main client class.
-   *
-   * With this class you have access to all LImA advance feature:
-   * - Saving (CtSaving)
-   * - Image control (CtImage)
-   * - Acquisition control (CtAcquisition)
-   * - Accumulation (CtAccumulation)
-   * - Video (CtVideo)
-   * - Software operation (SoftOpExternalMgr)
-  */
+
+  /// Main client class which should be instantiated by the users in their acquisition software.
   class LIMACORE_API CtControl {
     DEB_CLASS_NAMESPC(DebModControl,"Control","Control");
 
@@ -95,9 +90,9 @@ namespace lima
     };
 
 
-    class LIMACORE_API ImageStatusCallback 
+    class LIMACORE_API ImageStatusCallback
     {
-      DEB_CLASS_NAMESPC(DebModControl,"Control::ImageStatusCallback", 
+      DEB_CLASS_NAMESPC(DebModControl,"Control::ImageStatusCallback",
 			"Control");
     public:
       enum RatePolicy {
@@ -125,7 +120,7 @@ namespace lima
 		    ProcessingOverun,
 		    CameraError,
 		    EventOther}; /* @todo convert to typedef Event::Code */
-    
+
     enum CameraErrorCode {NoCameraError}; /* @todo fix this */
 
     struct LIMACORE_API Status
@@ -146,13 +141,17 @@ namespace lima
     CtControl(HwInterface *hw);
     ~CtControl();
 
+    inline std::string getVersion() { return Lima_runtime_project_version(); }
+
     void prepareAcq();
     void startAcq();
     void stopAcq();
     void abortAcq();
 
-    void abortAcq(AcqStatus acq_status, ErrorCode error_code, Data &data,
-		  bool ctrl_mutex_locked=false);
+    void stopAcqAsync(AcqStatus acq_status, ErrorCode error_code, Data &data);
+    [[deprecated("use stopAcqAsync instead")]]
+      void abortAcq(AcqStatus acq_status, ErrorCode error_code, Data &data,
+		    bool ctrl_mutex_locked=false);
 
 #ifdef WIN32
     CtAcquisition* 	acquisition();
@@ -170,29 +169,39 @@ namespace lima
     CtConfig*		config();
 #endif
     SoftOpExternalMgr* 	externalOperation();
-
     HwInterface* 	hwInterface();
-#else //unix
+#else //WIN32
+    /// \{
+    /// \name Advanced control accessors
+    
+    /// Returns a pointer to the acquisition control
     CtAcquisition* 	acquisition() 		{ return m_ct_acq; }
+    /// Returns a pointer to the saving control
     CtSaving* 		saving() 		{ return m_ct_saving; }
 #ifdef WITH_SPS_IMAGE
     CtSpsImage* 	display() 		{ return m_ct_sps_image; }
 #endif
+    /// Returns a pointer to the image control
     CtImage* 		image() 		{ return m_ct_image; }
+    /// Returns a pointer to the buffer control
     CtBuffer* 		buffer() 		{ return m_ct_buffer; }
+    /// Returns a pointer to the accumulation control
     CtAccumulation* 	accumulation() 		{ return m_ct_accumulation; }
+    /// Returns a pointer to the video control
     CtVideo*		video()			{ return m_ct_video;}
+    /// Returns a pointer to the shutter control
     CtShutter* 		shutter() 		{ return m_ct_shutter; }
+    /// Returns a pointer to the event control
     CtEvent* 		event() 		{ return m_ct_event; }
 #ifdef WITH_CONFIG
+    /// Returns a pointer to the config control
     CtConfig*		config()		{ return m_ct_config; }
 #endif
+    /// \}
 
     SoftOpExternalMgr* 	externalOperation() 	{return m_op_ext;}
-
     HwInterface* 	hwInterface() 		{return m_hw;}
-
-#endif
+#endif //WIN32
 
     void setApplyPolicy(ApplyPolicy policy);
     void getApplyPolicy(ApplyPolicy &policy) const;
@@ -220,6 +229,7 @@ namespace lima
     void newBaseImageReady(Data &data);
     void newImageReady(Data &data);
     void newCounterReady(Data &data);
+    void newImageCompressed(Data &data);
     void newImageSaved(Data &data);
 
   private:
@@ -231,6 +241,7 @@ namespace lima
       }
     };
     class SoftOpErrorHandler;
+    TaskMgr::EventCallback *getSoftOpErrorHandler();
 
     class _LastBaseImageReadyCallback;
     friend class _LastBaseImageReadyCallback;
@@ -251,7 +262,7 @@ namespace lima
     HwInterface		*m_hw;
     mutable Cond	m_cond;
     mutable Status      m_status;
-    
+
     CtSaving		*m_ct_saving;
 #ifdef WITH_SPS_IMAGE
     CtSpsImage		*m_ct_sps_image;
@@ -274,35 +285,52 @@ namespace lima
     bool		m_op_ext_link_task_active;
     bool		m_op_ext_sink_task_active;
 
+    long		m_last_image_compressed;
+    long		m_saving_nb_zbuffers;
+    long		m_nb_buffers;
+
+    SortedDataType      m_images_acquired;
     SortedDataType      m_base_images_ready;
     SortedDataType      m_images_ready;
+    SortedDataType	m_images_compressed;
     SortedDataType	m_images_saved;
 
     std::map<int,Data>    m_images_buffer;
     int			  m_images_buffer_size;
 
+    FrameDim m_last_frame_dim;  //!< Dimension of the actual acquired image
+    FrameDim m_last_hw_frame_dim;  //!< Dimension of the actual acquired HW image
+
     ApplyPolicy		m_policy;
     bool		m_ready;
     bool		m_autosave;
+    bool		m_saving_compression;
     bool		m_running;
 #ifdef WITH_SPS_IMAGE
     bool		m_display_active_flag;
 #endif
     ImageStatusThreadList m_img_status_thread_list;
+    ReadWriteLock	m_img_status_thread_list_lock;
     SoftOpErrorHandler* m_soft_op_error_handler;
     _ReconstructionChangeCallback* m_reconstruction_cbk;
 
     double		m_prepare_timeout;
 
-    inline bool _checkOverrun(Data&);
+    inline bool _checkOverrun(Data&, AutoMutex&);
     inline void _calcAcqStatus();
+    inline void _updateImageStatusThreads(bool force);
+
+    inline bool _mustSkipProcessing(Data&, AutoMutex&);
+
+    void _stopAcq(bool faulty_acq);
 
     void readBlock(Data&, long frameNumber, long readBlockLen,
 		   bool baseImage);
     void readOneImageBuffer(Data&, long frameNumber, long readBlockLen,
 			    bool baseImage);
     static inline long _increment_image_cnt(Data& aData,
-					    long image_cnt,SortedDataType& cnt);
+					    long image_cnt,SortedDataType& cnt,
+					    long step = 1);
   };
 
   inline std::ostream& operator<<(std::ostream &os,
@@ -318,7 +346,7 @@ namespace lima
     return os;
   }
 
-  
+
   inline std::ostream& operator<<(std::ostream &os,
 				  const CtControl::ErrorCode &err_code)
   {
@@ -340,7 +368,7 @@ namespace lima
     }
     return os << desc;
   }
-    
+
   inline std::ostream& operator<<(std::ostream &os,
 				  const CtControl::Status &status)
   {
@@ -352,7 +380,7 @@ namespace lima
     return os;
   }
 
-  inline bool operator <(const CtControl::ImageStatus& a, 
+  inline bool operator <(const CtControl::ImageStatus& a,
 			 const CtControl::ImageStatus& b)
   {
     return ((a.LastImageAcquired < b.LastImageAcquired) ||
@@ -362,7 +390,7 @@ namespace lima
 	    (a.LastCounterReady < b.LastCounterReady));
   }
 
-  inline bool operator ==(const CtControl::ImageStatus& a, 
+  inline bool operator ==(const CtControl::ImageStatus& a,
 			 const CtControl::ImageStatus& b)
   {
     return ((a.LastImageAcquired == b.LastImageAcquired) &&
@@ -372,19 +400,19 @@ namespace lima
 	    (a.LastCounterReady == b.LastCounterReady));
   }
 
-  inline bool operator <=(const CtControl::ImageStatus& a, 
+  inline bool operator <=(const CtControl::ImageStatus& a,
 			  const CtControl::ImageStatus& b)
   {
     return (a < b) || (a == b);
   }
 
-  inline bool operator >(const CtControl::ImageStatus& a, 
+  inline bool operator >(const CtControl::ImageStatus& a,
 			 const CtControl::ImageStatus& b)
   {
     return !(a <= b);
   }
 
-  inline bool operator >=(const CtControl::ImageStatus& a, 
+  inline bool operator >=(const CtControl::ImageStatus& a,
 			  const CtControl::ImageStatus& b)
   {
     return !(a < b);

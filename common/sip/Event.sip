@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -54,7 +54,7 @@ using namespace lima;
 	Event(Layer l, Severity s, Domain d, Code c, const std::string &e);
 	virtual ~Event();
 
-	virtual std::string getMsgStr();
+	virtual std::string getMsgStr() const;
 };
 
 

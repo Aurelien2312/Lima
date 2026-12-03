@@ -1,0 +1,40 @@
+[build-system]
+requires = ["sip >=6, <7"]
+build-backend = "sipbuild.api"
+
+[project]
+name = "lima-@MODULE_NAME@"
+requires-python = ">= 3.11"
+#dynamic = ["version"]
+authors = [{ name = "BCU (ESRF)" }]
+description = "Python binding for Lima camera module"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+]
+
+[tool.sip.bindings.@MODULE_NAME@]
+exceptions = true
+
+[tool.sip.project]
+sip-files-dir = "@CMAKE_CURRENT_BINARY_DIR@/sip"
+build-dir = "build-sip"
+sip-include-dirs=["sip", 
+                  "@CMAKE_BINARY_DIR@/sip",
+                  "@CMAKE_SOURCE_DIR@/common/sip",
+                  "@CMAKE_SOURCE_DIR@/hardware/sip",
+                  "@CMAKE_SOURCE_DIR@/control/sip",
+                  "@CMAKE_SOURCE_DIR@/control/software_operation/sip",
+                  "@CMAKE_SOURCE_DIR@/third-party/Processlib/sip",
+                  "@CMAKE_SOURCE_DIR@/third-party/Processlib/tasks/sip",
+                  "@SIP_INSTALL_DIR@/sip/processlib",
+                  "@SIP_INSTALL_DIR@/sip/lima"]
+sip-module="lima.sip"
+dunder-init= true
+
+[project.urls]
+Repository = "https://gitlab.esrf.fr/limagroup/"
+Documentation = "https://lima1.rtfd.io/"

@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -118,11 +118,15 @@ using namespace lima;
     CtControl(HwInterface *hw /KeepReference/);
     ~CtControl();
 
+    std::string getVersion();
+
     void prepareAcq();
     void startAcq();
     void stopAcq();
     void abortAcq();
 
+    void stopAcqAsync(AcqStatus acq_status, ErrorCode error_code, Data &data);
+    // deprecated: use stopAcqAsync instead
     void abortAcq(AcqStatus acq_status, CtControl::ErrorCode error_code, 
 		  Data &data, bool ctrl_mutex_locked=false);
 
@@ -175,4 +179,7 @@ using namespace lima;
     void newImageReady(Data &data);
     void newCounterReady(Data &data);
     void newImageSaved(Data &data);
+
+  private:
+    CtControl(const CtControl&);
 };

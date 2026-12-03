@@ -107,4 +107,6 @@ class LIMACORE_API OCopyStream : public std::ostream
 	CopyStreamBuf sb;
 };
 
+#pragma warning( pop )
+
 #endif // STREAMUTILS_H

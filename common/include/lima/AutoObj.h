@@ -197,6 +197,12 @@ public:
 	AutoPtr(const AutoPtr& o) 
 	{ d = o.getData(); }
 
+	AutoPtr(AutoPtr&& o) 
+	{
+		d = o.d;
+		o.d = new AutoPtrData();
+	}
+
 	~AutoPtr()
 	{ putData(); }
 
@@ -231,10 +237,22 @@ public:
 	AutoPtr& operator =(AutoPtr& o)
 	{
 		AutoPtrData *od = o.getData(); // protects against "a = a"
-		putData(); 
+		putData();
 		d = od;
 		return *this;
 	}
+
+	AutoPtr& operator =(AutoPtr&& o)
+	{
+		AutoPtrData *od = o.getData(); // protects against "a = a"
+		o.setPtr(NULL);
+		putData();
+		d = od;
+		return *this;
+	}
+
+	void reset()
+	{ setPtr(NULL); }
 
 	void free()
 	{ d->free(); }
@@ -314,6 +332,9 @@ private:
 	AutoPtrData *d;
 };
 
+template <class T>
+bool operator <(const AutoPtr<T>& a, const AutoPtr<T>& b)
+{ return a.getPtr() < b.getPtr(); }  
 
 } // namespace lima
 

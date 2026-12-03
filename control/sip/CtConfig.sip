@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -39,8 +39,6 @@ class Setting;
 
 #include "numpy/numpyconfig.h"
 #if (defined(NPY_API_VERSION) && NPY_API_VERSION >= 0x00000004 && PY_VERSION_HEX >= 0x03000000)
-#define NO_IMPORT_ARRAY
-#define PY_ARRAY_UNIQUE_SYMBOL _LimaNumPy
 #include "numpy/npy_3kcompat.h"
 #endif
 
@@ -76,9 +74,9 @@ inline int _fill_setting_with_list(Setting &setting,
 	  !return_value && index < list_lenght;++index)
 	{
 	  PyObject* value = PyList_GetItem(list,index);
-	  
-	  if(PyString_Check(value))
-	    setting.append(PyString_AS_STRING(value));
+
+	  if(sipCheckConvertFromPyStr(value))
+	    setting.append(sipConvertFromPyStr(value));
 	  else if(PyFloat_Check(value))
 	    setting.append(PyFloat_AS_DOUBLE(value));
 	  else if(PyLong_Check(value))
@@ -86,8 +84,8 @@ inline int _fill_setting_with_list(Setting &setting,
 	      long cValue = _from_python_long_2_c(value,return_value);
 	      setting.append(cValue);
 	    }
-	  else if(PyInt_Check(value))
-	    setting.append(int(PyInt_AsLong(value)));
+	  else if(PyLong_Check(value))
+	    setting.append(int(PyLong_AsLong(value)));
 	  else if(PyBool_Check(value))
 	    setting.append(PyObject_IsTrue(value));
 	  else if(PyDict_Check(value))
@@ -128,50 +126,46 @@ inline int _fill_setting_with_dict(Setting &setting,
     {
       while(PyDict_Next(dict, &pos, &key, &value))
 	{
-	  if(!PyString_Check(key))
+	  if(!sipCheckConvertFromPyStr(key))
 	    {
 	      PyErr_SetString(PyExc_ValueError,
 			      "key can only by string type");
 	      return_value = 1;
 	      break;
 	    }
-       
-	  if(PyString_Check(value))
-	    setting.set(PyString_AS_STRING(key),
-			PyString_AS_STRING(value));
+
+	  std::string key_str = sipConvertFromPyStr(key);
+	  if(sipCheckConvertFromPyStr(value))
+	    setting.set(key_str, sipConvertFromPyStr(value));
 	  else if(PyFloat_Check(value))
-	    setting.set(PyString_AS_STRING(key),
-			PyFloat_AS_DOUBLE(value));
+	    setting.set(key_str, PyFloat_AS_DOUBLE(value));
 	  else if(PyLong_Check(value))
 	    {
 	      long cValue = _from_python_long_2_c(value,return_value);
-	      setting.set(PyString_AS_STRING(key),
-			  cValue);
+	      setting.set(key_str, cValue);
 	    }
-	  else if(PyInt_Check(value))
-	    setting.set(PyString_AS_STRING(key),
-			int(PyInt_AsLong(value)));
+	  else if(PyLong_Check(value))
+	    setting.set(key_str, int(PyLong_AsLong(value)));
 	  else if(PyBool_Check(value))
-	    setting.set(PyString_AS_STRING(key),
-			PyObject_IsTrue(value));
+	    setting.set(key_str, PyObject_IsTrue(value));
 	  else if(PyDict_Check(value))
 	    {
-	      Setting child = setting.addChild(PyString_AS_STRING(key));
+	      Setting child = setting.addChild(key_str);
 	      return_value = _fill_setting_with_dict(child,value);
 	    }
 	  else if(PyList_Check(value))
 	    {
-	      Setting child = setting.addList(PyString_AS_STRING(key));
+	      Setting child = setting.addList(key_str);
 	      return_value = _fill_setting_with_list(child,value);
 	    }
-	  else if(sipCanConvertToType(value,sipType_Data,SIP_NOT_NONE))
+	  else if(sipCanConvertToType(value,sipType_Data, SIP_NOT_NONE))
 	    {
 	      int state;
 	      int error = 0;
 	      int *sipIsErr = &error;
-	      Data *data = 
+	      Data *data =
 		reinterpret_cast<Data*>(sipConvertToType(value,
-							 sipType_Data, 0,	
+							 sipType_Data, 0,
 							 SIP_NOT_NONE,
 							 &state, sipIsErr));
 	      if(*sipIsErr)
@@ -185,7 +179,7 @@ inline int _fill_setting_with_dict(Setting &setting,
 		}
 	      else
 		{
-		  setting.set(PyString_AS_STRING(key),*data);
+		  setting.set(key_str,*data);
 		  sipReleaseType(data,sipType_Data,state);
 		}
 	    }
@@ -223,7 +217,7 @@ inline bool _build_dict_from_setting(const Setting &setting,
 	    case Setting::Int:
 	      {
 		int value = sub_setting;
-		py_value = PyInt_FromLong(long(value));
+		py_value = PyLong_FromLong(long(value));
 		break;
 	      }
 	    case Setting::Int64:
@@ -240,8 +234,8 @@ inline bool _build_dict_from_setting(const Setting &setting,
 	      }
 	    case Setting::String:
 	      {
-		const char* value = sub_setting;
-		py_value = PyString_FromString(value);
+		std::string value = sub_setting;
+		py_value = sipConvertToPyStr(value);
 		break;
 	      }
 	    case Setting::Boolean:
@@ -283,12 +277,12 @@ inline bool _build_dict_from_setting(const Setting &setting,
 	    {
 	      if(PyDict_Check(dict))
 		return_value = PyDict_SetItemString(dict,
-						    sub_setting.getName(),
+						    sub_setting.getName().c_str(),
 						    py_value);
 	      else
 		return_value = PyList_Append(dict,py_value);
 	    }
-	  
+
 	  if(py_value)
 	    Py_DECREF(py_value);
 	}
@@ -315,37 +309,38 @@ class CtConfig
 using namespace lima;
 %End
 public:
-  static const char* All;
+  static const std::string All;
 
   CtConfig(CtControl &);
   ~CtConfig();
-    
+
   // --- set current config into a context alias
   void store(const std::string& alias,
-	     const char*);
+             const std::string& module_to_save);
   void store(const std::string& alias,
-	     const std::list<const char*>&);
+             const std::list<std::string>& modules_to_save);
   // --- add current config to a context alias
   void update(const std::string& alias,
-	      const char*);
+	      const std::string& module_to_save);
   void update(const std::string& alias,
-	      const std::list<const char*>&);
-    
+	      const std::list<std::string>& modules_to_save);
+
   void getAlias(std::list<std::string>& /Out/) const;
-  void getAvailableModule(std::list<const char*>& /Out/) const;
+  void getAvailableModule(std::list<std::string>& /Out/) const;
 
-  void apply(const std::string&);
-  void pop(const std::string&);
-  void remove(const std::string&,const char* = CtConfig::All);
-  void remove(const std::string&,
-	      const std::list<const char*>&);
+  void apply(const std::string& alias);
+  void pop(const std::string& alias);
+  void remove(const std::string& alias,
+              const std::string& module_to_remove = CtConfig::All);
+  void remove(const std::string& alias,
+	      const std::list<std::string>& modules_to_remove);
 
-  void setFilename(const std::string&);
-  void getFilename(std::string& /Out/) const;
+  void setFilename(const std::string& full_path);
+  void getFilename(std::string& full_path /Out/) const;
 
   void save();
   void load();
-  
+
   class ModuleTypeCallback
     {
 %TypeHeaderCode
@@ -355,7 +350,7 @@ using namespace lima;
 
 
     public:
-      explicit ModuleTypeCallback(const char*);
+      explicit ModuleTypeCallback(std::string);
 
       virtual SIP_PYDICT store() = 0 [void (Setting&)];
 %MethodCode

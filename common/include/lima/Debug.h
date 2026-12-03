@@ -66,7 +66,6 @@ enum DebType {
 	DebTypeAlways		= 1 << 7,
 };
 
-
 enum DebFormat {
 	DebFmtDateTime		= 1 << 0,
 	DebFmtThread		= 1 << 1,
@@ -148,7 +147,8 @@ inline DebStream& DebStream::SetStream(Selector new_selector)
  *------------------------------------------------------------------*/
 
 class DebObj;
-class DebProxy;
+template <bool active>
+class TDebProxy;
 
 class LIMACORE_API DebParams
 {
@@ -173,6 +173,7 @@ class LIMACORE_API DebParams
 	bool checkModule() const;
 	bool checkType(DebType type) const;
 
+	static void checkTypeFlags(Flags& type_flags);
 	static void setTypeFlags(Flags type_flags);
 	static Flags getTypeFlags();
 
@@ -210,7 +211,8 @@ class LIMACORE_API DebParams
 	static void checkInit();
 
 private:
-	friend class DebProxy;
+	template <bool active>
+	friend class TDebProxy;
 	friend class DebObj;
 
 	static void doInit();
@@ -248,40 +250,36 @@ std::ostream& operator <<(std::ostream& os,
 
 
 /*------------------------------------------------------------------
- *  class DebProxy
+ *  class TDebProxy
  *------------------------------------------------------------------*/
 
-class LIMACORE_API DebProxy
+template <bool active>
+class LIMACORE_API TDebProxy
 {
- public:
-	DebProxy();
-	DebProxy(DebObj *deb_obj, DebType type, ConstStr file_name, 
-		 int line_nr);
-	DebProxy(const DebProxy& p);
-	~DebProxy();
+public:
+	TDebProxy();
+	TDebProxy(DebObj *deb_obj, DebType type, ConstStr funct_name,
+		  ConstStr file_name, int line_nr);
+	TDebProxy(const TDebProxy& p);
+	~TDebProxy();
 
-	template <class T> 
-        const DebProxy& operator <<(const T& o) const;
+	template <class T>
+	const TDebProxy& operator <<(const T& o) const
+	{
+		if (isActive()) 
+			*DebParams::s_deb_stream << o;
+		return *this;
+	}
 
-	bool isActive() const;
+	bool isActive() const
+	{ return active && !!m_lock; }
 
  private:
 	mutable AutoMutex *m_lock;
 };
 
-/*------------------------------------------------------------------
- *  class DebSink
- *------------------------------------------------------------------*/
-
-class LIMACORE_API DebSink
-{
- public:
-  	DebSink() {};
-
-	template <class T> 
-	  const DebSink& operator <<(const T&) const {return *this;}
-};
-
+typedef TDebProxy<true> DebProxy;
+typedef TDebProxy<false> DebSink;
 
 /*------------------------------------------------------------------
  *  class DebObj
@@ -309,14 +307,18 @@ class LIMACORE_API DebObj
 		       ConstStr file_name = NULL, int line_nr = 0);
 
  private:
-	friend class DebProxy;
+	template <bool active>
+	friend class TDebProxy;
 
 	typedef struct ThreadData {
 		int indent;
 		ThreadData() : indent(-1) {}
 	} ThreadData;
 	
-	void heading(DebType type, ConstStr file_name, int line_nr);
+	static void heading(DebType type, ConstStr funct_name, 
+			    ConstStr file_name, int line_nr,
+			    DebObj *deb = NULL);
+
 	static ThreadData *getThreadData();
 	static void deleteThreadData(void *thread_data);
 
@@ -415,33 +417,40 @@ inline bool DebParams::checkType(DebType type) const
 	return DebHasFlag(s_type_flags, type); 
 }
 
-
 /*------------------------------------------------------------------
- *  class DebProxy inline functions
+ *  class TDebProxy inline functions
  *------------------------------------------------------------------*/
 
-inline DebProxy::DebProxy()
+template <>
+inline TDebProxy<true>::TDebProxy()
 	: m_lock(NULL)
 {
 }
 
-inline DebProxy::DebProxy(DebObj *deb_obj, DebType type, ConstStr file_name, 
-			  int line_nr)
+template <>
+inline TDebProxy<true>::TDebProxy(DebObj *deb_obj, DebType type, ConstStr funct_name,
+				  ConstStr file_name, int line_nr)
 {
+#ifdef LIMA_NO_DEBUG
+	DebParams::checkInit();
+#endif
+
 	AutoMutex lock(*DebParams::s_mutex);
 
-	deb_obj->heading(type, file_name, line_nr);
+	DebObj::heading(type, funct_name, file_name, line_nr, deb_obj);
 
 	m_lock = new AutoMutex(lock);
 }
 
-inline DebProxy::DebProxy(const DebProxy& p)
+template <>
+inline TDebProxy<true>::TDebProxy(const TDebProxy& p)
 	: m_lock(p.m_lock)
 {
 	p.m_lock = NULL;
 }
 
-inline DebProxy::~DebProxy()
+template <>
+inline TDebProxy<true>::~TDebProxy()
 {
 	if (!m_lock)
 		return;
@@ -472,7 +481,13 @@ inline const DebProxy& DebProxy::operator <<(const T& o) const
     }
 	return *this;
 }
+template <>
+inline TDebProxy<false>::TDebProxy()
+{}
 
+template <>
+inline TDebProxy<false>::~TDebProxy()
+{}
 
 /*------------------------------------------------------------------
  *  class DebObj inline functions
@@ -522,35 +537,49 @@ inline DebParams& DebObj::getDebParams()
 inline DebProxy DebObj::write(DebType type, ConstStr file_name, int line_nr)
 {
 	if (checkAny(type))
-		return DebProxy(this, type, file_name, line_nr);
+		return DebProxy(this, type, m_funct_name, file_name, line_nr);
 	else
 		return DebProxy();
 }
 
+namespace detail {
+
+/// Returns the length of a C style array (that has not decayed into a pointer)
+template <typename T, std::size_t sz>
+inline constexpr std::size_t lengthof(T(&)[sz]) { return sz; }
+
+inline constexpr size_t file_name_offset()
+{
+	return lengthof(__FILE__) - lengthof("common/include/lima/Debug.h");
+}
+
+} // namespace detail
+
+} // namespace lima
 
 /*------------------------------------------------------------------
  *  debug macros
  *------------------------------------------------------------------*/
 
 #define DEB_GLOBAL_NAMESPC(mod, name_space)				\
-	inline DebParams& getDebParams()				\
+	inline lima::DebParams& getDebParams()				\
 	{								\
-		static DebParams *deb_params = NULL;			\
-		EXEC_ONCE(deb_params = new DebParams(mod, NULL,		\
-						     name_space));	\
+		static lima::DebParams *deb_params = NULL;		\
+		EXEC_ONCE(deb_params = new lima::DebParams(lima::mod, NULL,\
+							   name_space)); \
 		return *deb_params;					\
 	}
 
 #define DEB_GLOBAL(mod)							\
 	DEB_GLOBAL_NAMESPC(mod, NULL)
 
-#define DEB_CLASS_NAMESPC(mod, class_name, name_space)			\
-  private:								\
-	static DebParams& getDebParams()				\
+#define DEB_STRUCT_NAMESPC(mod, struct_name, name_space)		\
+	static lima::DebParams& getDebParams()				\
 	{								\
-		static DebParams *deb_params = NULL;			\
-		EXEC_ONCE(deb_params = new DebParams(mod, class_name,	\
-						     name_space));	\
+		static lima::DebParams *deb_params = NULL;		\
+		EXEC_ONCE(deb_params = new lima::DebParams(lima::mod,	\
+							   struct_name, \
+							   name_space)); \
 		return *deb_params;					\
 	}								\
 									\
@@ -559,7 +588,7 @@ inline DebProxy DebObj::write(DebType type, ConstStr file_name, int line_nr)
 		m_deb_obj_name = obj_name;				\
 	}								\
 									\
-	ConstStr getDebObjName() const					\
+	lima::ConstStr getDebObjName() const				\
 	{								\
 		if (m_deb_obj_name.empty())				\
 			return NULL;					\
@@ -568,48 +597,98 @@ inline DebProxy DebObj::write(DebType type, ConstStr file_name, int line_nr)
 									\
 	std::string m_deb_obj_name
 
+#define DEB_CLASS_NAMESPC(mod, class_name, name_space)			\
+  private:								\
+	DEB_STRUCT_NAMESPC(mod, class_name, name_space)
+
 #define DEB_CLASS(mod, class_name)					\
 	DEB_CLASS_NAMESPC(mod, class_name, NULL)
 
-#ifndef NO_LIMA_DEBUG
+#ifndef LIMA_NO_DEBUG
 
 #define DEB_GLOBAL_FUNCT()						\
-	DebObj deb(getDebParams(), false, __FUNCTION__,			\
-		   NULL, __FILE__, __LINE__)
+	lima::DebObj deb(getDebParams(), false, __FUNCTION__,		\
+		   NULL, &__FILE__[::lima::detail::file_name_offset()], __LINE__)
 
 #define DEB_CONSTRUCTOR()						\
 	DEB_MEMBER_FUNCT()
 
 #define DEB_DESTRUCTOR()						\
-	DebObj deb(getDebParams(), true, __FUNCTION__,			\
-		   getDebObjName(), __FILE__, __LINE__)
+	lima::DebObj deb(getDebParams(), true, __FUNCTION__,		\
+		   getDebObjName(), &__FILE__[::lima::detail::file_name_offset()], __LINE__)
 
 #define DEB_MEMBER_FUNCT()						\
-	DebObj deb(getDebParams(), false, __FUNCTION__,			\
-		   getDebObjName(), __FILE__, __LINE__)
+	lima::DebObj deb(getDebParams(), false, __FUNCTION__,		\
+		   getDebObjName(), &__FILE__[::lima::detail::file_name_offset()], __LINE__)
 
 #define DEB_PTR()							\
 	(&deb)
 
 #define DEB_FROM_PTR(deb_ptr)						\
-	DebObj& deb = *(deb_ptr)
+	lima::DebObj& deb = *(deb_ptr)
 
 #define DEB_STATIC_FUNCT()						\
 	DEB_GLOBAL_FUNCT()
 
-#define DEB_SET_OBJ_NAME(n) \
+#define DEB_SET_OBJ_NAME(n)						\
 	setDebObjName(n)
 
 
-#define DEB_MSG(type)	deb.write(type, __FILE__, __LINE__)
+#define DEB_MSG(type)		deb.write(type, &__FILE__[::lima::detail::file_name_offset()], __LINE__)
 
-#define DEB_FATAL()	DEB_MSG(DebTypeFatal)
-#define DEB_ERROR()	DEB_MSG(DebTypeError)
-#define DEB_WARNING()	DEB_MSG(DebTypeWarning)
-#define DEB_TRACE()	DEB_MSG(DebTypeTrace)
-#define DEB_PARAM()	DEB_MSG(DebTypeParam)
-#define DEB_RETURN()	DEB_MSG(DebTypeReturn)
-#define DEB_ALWAYS()	DEB_MSG(DebTypeAlways)
+#define DEB_FATAL()		DEB_MSG(lima::DebTypeFatal)
+#define DEB_ERROR()		DEB_MSG(lima::DebTypeError)
+#define DEB_WARNING()		DEB_MSG(lima::DebTypeWarning)
+#define DEB_TRACE()		DEB_MSG(lima::DebTypeTrace)
+#define DEB_PARAM()		DEB_MSG(lima::DebTypeParam)
+#define DEB_RETURN()		DEB_MSG(lima::DebTypeReturn)
+#define DEB_ALWAYS()		DEB_MSG(lima::DebTypeAlways)
+
+#define DEB_OBJ_NAME(o)							\
+	((o)->getDebObjName())
+
+#define DEB_CHECK_ANY(type)	deb.checkAny(type)
+
+#define DEB_EVENT(event)	DEB_MSG((event).getDebType())
+
+#else // LIMA_NO_DEBUG
+
+#define DEB_GLOBAL_FUNCT()
+#define DEB_CONSTRUCTOR()
+#define DEB_DESTRUCTOR()
+#define DEB_MEMBER_FUNCT()
+
+#define DEB_PTR()		NULL
+#define DEB_FROM_PTR(deb_ptr)
+#define DEB_STATIC_FUNCT()
+#define DEB_SET_OBJ_NAME(n)
+
+#define DEB_MSG(type)						\
+	DebProxy(NULL, type, __FUNCTION__, __FILE__, __LINE__)
+#define DEB_NO_MSG()							\
+	DebSink()
+
+#define DEB_FATAL()		DEB_MSG(lima::DebTypeFatal)
+#define DEB_ERROR()		DEB_MSG(lima::DebTypeError)
+#define DEB_WARNING()		DEB_MSG(lima::DebTypeWarning)
+#define DEB_TRACE()		DEB_NO_MSG()
+#define DEB_PARAM()		DEB_NO_MSG()
+#define DEB_RETURN()		DEB_NO_MSG()
+#define DEB_ALWAYS()		DEB_MSG(lima::DebTypeAlways)
+
+#define DEB_OBJ_NAME(o)		NULL
+
+#define DEB_IGNORED_TYPE_FLAGS						\
+	(lima::DebTypeTrace | lima::DebTypeFunct | lima::DebTypeParam | \
+	 lima::DebTypeReturn)
+
+#define DEB_CHECK_ANY(type)						\
+	(((type) == lima::DebTypeFatal) || ((type) == lima::DebTypeError) || \
+	 ((type) == lima::DebTypeWarning) || ((type) == lima::DebTypeAlways))
+
+#define DEB_EVENT(event)	DEB_MSG((event).getDebType())
+
+#endif // LIMA_NO_DEBUG
 
 #define DEB_HEX(x)	DebHex(x)
 
@@ -628,45 +707,22 @@ inline DebProxy DebObj::write(DebType type, ConstStr file_name, int line_nr)
 #define DEB_VAR7(v1, v2, v3, v4, v5, v6, v7)	\
 	DEB_VAR6(v1, v2, v3, v4, v5, v6) << ", " << #v7 << "=" << v7
 
-#define DEB_OBJ_NAME(o) \
-	((o)->getDebObjName())
 
-#define DEB_CHECK_ANY(type)	deb.checkAny(type)
+/*------------------------------------------------------------------
+ *  DebParams checkTypeFlags
+ *------------------------------------------------------------------*/
 
-#else //NO_LIMA_DEBUG
-
-#define DEB_GLOBAL_FUNCT() DebSink deb
-#define DEB_CONSTRUCTOR() DebSink deb
-#define DEB_DESTRUCTOR()  DebSink deb
-#define DEB_MEMBER_FUNCT() DebSink deb
-
-#define DEB_PTR()	NULL
-#define DEB_FROM_PTR(deb_ptr) DebSink deb
-#define DEB_STATIC_FUNCT() DEB_GLOBAL_FUNCT()
-#define DEB_SET_OBJ_NAME(n)
-
-#define DEB_MSG(type) 	deb
-#define DEB_FATAL()	deb
-#define DEB_ERROR()	deb
-#define DEB_WARNING()	deb
-#define DEB_TRACE()	deb
-#define DEB_PARAM()	deb
-#define DEB_RETURN()	deb
-#define DEB_ALWAYS()	deb
-#define DEB_HEX(x)				""
-#define DEB_VAR1(v1)				""
-#define DEB_VAR2(v1, v2)			""
-#define DEB_VAR3(v1, v2, v3)			""
-#define DEB_VAR4(v1, v2, v3, v4)		""
-#define DEB_VAR5(v1, v2, v3, v4, v5)		""
-#define DEB_VAR6(v1, v2, v3, v4, v5, v6)	""
-#define DEB_VAR7(v1, v2, v3, v4, v5, v6, v7)	""
-
-#define DEB_OBJ_NAME(o)
-
-#define DEB_CHECK_ANY(type)	0
-
-#endif //NO_LIMA_DEBUG
-} // namespace lima
+#ifdef LIMA_NO_DEBUG
+inline void lima::DebParams::checkTypeFlags(Flags& type_flags)
+{
+	if (type_flags & DEB_IGNORED_TYPE_FLAGS) {
+		DEB_WARNING() << "Ignored type flags: Trace|Funct|Param|Return";
+		type_flags &= ~DEB_IGNORED_TYPE_FLAGS;
+	}
+}
+#else
+inline void lima::DebParams::checkTypeFlags(Flags&)
+{}
+#endif
 
 #endif // DEBUG_H

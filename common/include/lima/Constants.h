@@ -23,6 +23,8 @@
 #define CONSTANTS_H
 
 #include "lima/LimaCompatibility.h"
+#include "processlib/Data.h"
+
 #include <ostream>
 #include <vector>
 #include <list>
@@ -35,34 +37,48 @@ enum AlignDir {
 };
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, AlignDir align_dir);
-/**@brief ImageType is the depth of detectors images
- * - Bpp8 means 8 bits unsigned
- * - Bpp8S means 8 bits signed....
- */
+
+/// The depth of detectors images
 enum ImageType {
 	Bpp8, Bpp8S, Bpp10, Bpp10S, Bpp12, Bpp12S, Bpp14, Bpp14S, 
-	Bpp16, Bpp16S, Bpp32, Bpp32S, Bpp32F, Bpp1, Bpp4, Bpp6, Bpp24, Bpp24S, Bpp2, Bpp28
+	Bpp16, Bpp16S, Bpp32, Bpp32S, Bpp32F, Bpp1, Bpp4, Bpp6, Bpp24, Bpp24S,
+	Bpp64, Bpp64S, Bpp2, Bpp28
 };
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, ImageType image_type);
+LIMACORE_API std::istream& operator >>(std::istream& is, ImageType& image_type);
 LIMACORE_API const char* convert_2_string(ImageType image_type);
 LIMACORE_API void convert_from_string(const std::string&,ImageType&);
+
+LIMACORE_API Data::TYPE convert_imagetype_to_datatype(ImageType in);
+LIMACORE_API std::ostream& operator <<(std::ostream& os, Data::TYPE data_type);
+LIMACORE_API const char* convert_2_string(Data::TYPE data_type);
+
 enum AcqMode {
 	Single, Concatenation, Accumulation,
 };
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, AcqMode acq_mode);
+LIMACORE_API std::istream& operator >>(std::istream& is, AcqMode& acq_mode);
 LIMACORE_API const char* convert_2_string(AcqMode mode);
 LIMACORE_API void convert_from_string(const std::string&,AcqMode&);
+
+/// Triggering mode
 enum TrigMode {
-	IntTrig,IntTrigMult,
-	ExtTrigSingle, ExtTrigMult,
-	ExtGate, ExtStartStop, ExtTrigReadout,
+	IntTrig,			//!< Internal software triggering
+	IntTrigMult,	//!< Internal multiple software triggering (one prepareAcq, multiple startAcq)
+	ExtTrigSingle,
+	ExtTrigMult,
+	ExtGate,			//!< External signal controls start and stop for each frame
+	ExtStartStop,	//!< One external start signal to start acquisition of one frame and one external signal to stop it
+
+	ExtTrigReadout,
 };
 
 typedef std::vector<TrigMode> TrigModeList;
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, TrigMode trig_mode);
+LIMACORE_API std::istream& operator >>(std::istream& is, TrigMode& trig_mode);
 LIMACORE_API const char* convert_2_string(TrigMode trigMode);
 LIMACORE_API void convert_from_string(const std::string&,TrigMode&);
 enum BufferMode {
@@ -78,17 +94,25 @@ enum ShutterMode {
 typedef std::vector<ShutterMode> ShutterModeList;
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, ShutterMode shutter_mode);
+LIMACORE_API std::istream& operator >>(std::istream& is, ShutterMode& shutter_mode);
 LIMACORE_API const char* convert_2_string(ShutterMode);
 LIMACORE_API void convert_from_string(const std::string&,ShutterMode&);
+
+/// The global acquisition status
 enum AcqStatus {
-	AcqReady, AcqRunning, AcqFault, AcqConfig
+	AcqReady,		//!< Acquisition is Ready
+	AcqRunning,	//!< Acquisition is Running
+	AcqFault,		//!< An error occured
+	AcqConfig		//!< Configuring the camera
 };
 
 LIMACORE_API std::ostream& operator <<(std::ostream& os, AcqStatus acq_status);
+LIMACORE_API std::istream& operator >>(std::istream& is, AcqStatus& acq_status);
 
+/// Compound bit flags specifying the current detector status
 enum DetStatus {
 	DetIdle			= 0x00,
-	DetFault		= 0x01, 
+	DetFault		= 0x01,
 	DetWaitForTrigger	= 0x02,
 	DetShutterOpen		= 0x04,
 	DetExposure		= 0x08,
@@ -113,7 +137,8 @@ enum VideoMode {Y8,Y16,Y32,Y64,
 		YUV411PACKED,YUV422PACKED,YUV444PACKED,
 };
 
-LIMACORE_API std::ostream& operator <<(std::ostream& os,VideoMode videoMode);
+LIMACORE_API std::ostream& operator <<(std::ostream& os, VideoMode videoMode);
+LIMACORE_API std::istream& operator >>(std::istream& is, VideoMode& videoMode);
 LIMACORE_API const char* convert_2_string(VideoMode);
 LIMACORE_API void convert_from_string(const std::string&,VideoMode&);
 enum RotationMode {
@@ -122,12 +147,23 @@ enum RotationMode {
   Rotation_180,
   Rotation_270
 };
+enum BinMode {
+  Bin_Sum,
+  Bin_Mean
+};
 
 typedef std::list<RotationMode> RotationModeList;
 
-LIMACORE_API std::ostream& operator <<(std::ostream& os,RotationMode rotationMode);
+LIMACORE_API std::ostream& operator <<(std::ostream& os, RotationMode rotationMode);
+LIMACORE_API std::istream& operator >>(std::istream& is, RotationMode& rotationMode);
 LIMACORE_API const char* convert_2_string(RotationMode rotationMode);
 LIMACORE_API void convert_from_string(const std::string&,RotationMode&);
+
+LIMACORE_API std::ostream& operator <<(std::ostream& os, BinMode binMode);
+LIMACORE_API std::istream& operator >>(std::istream& is, BinMode& binMode);
+LIMACORE_API const char* convert_2_string(BinMode binMode);
+LIMACORE_API void convert_from_string(const std::string&,BinMode&);
+
 } // namespace lima
 
 #endif // CONSTANTS_H

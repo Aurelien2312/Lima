@@ -35,3 +35,5 @@ test_package/*
 # except conanfile.py
 !test_package/conanfile.py
 source_subfolder
+output*
+pyproject.toml

@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -29,24 +29,62 @@ class HwCap
 #include "lima/HwBufferCtrlObj.h"
 #include "lima/HwSyncCtrlObj.h"
 #include "lima/HwBinCtrlObj.h"
-#include <LimaConvertor.h>
+
+#define LIMA_HWCAP_TO_SIP_CTRLOBJ_HEAD(cppHwCap)			\
+  switch(cppHwCap->getType())						\
+  {
+
+#define LIMA_HWCAP_TO_SIP_CTRLOBJ_CASE(cppHwCap, aCap, cppClass)        \
+  case HwCap::aCap:							\
+  {									\
+    cppClass *aCtrlObjPtr = NULL;					\
+    if (cppHwCap->getCtrlObj(aCtrlObjPtr))				\
+      sipRes = sipConvertFromType(aCtrlObjPtr, sipFindType(#cppClass), NULL);	\
+    break;								\
+  }
+
+#define LIMA_HWCAP_TO_SIP_CTRLOBJ_TAIL(cppHwCap)			\
+  default:								\
+    std::cerr << "HwCap getCtrlObj : sip wrapping Type -> "		\
+              << cppHwCap->getType() << " not yet managed"		\
+	      << std::endl;						\
+    break;								\
+  }
+
+#define LIMA_HWCAP_TO_SIP_HW_CTRLOBJ_CASE(cppHwCap, aCap)		\
+  LIMA_HWCAP_TO_SIP_CTRLOBJ_CASE(cppHwCap, aCap, Hw##aCap##CtrlObj)
+
+#define LIMA_CONVERT_HWCAP_TO_SIP_CTRLOBJ(cppHwCap, macDomain)		\
+do {									\
+  LIMA_HWCAP_TO_SIP_CTRLOBJ_HEAD(cppHwCap)				\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, DetInfo)	\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Buffer)	\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Sync)		\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Bin)		\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Roi)		\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Flip)		\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Shutter)	\
+  LIMA_HWCAP_TO_SIP_##macDomain##_CTRLOBJ_CASE(cppHwCap, Event)		\
+  LIMA_HWCAP_TO_SIP_CTRLOBJ_TAIL(cppHwCap)				\
+} while (0)
+
 using namespace lima;
 %End
 public:
 	enum Type {
-	        Undef,
+		Undef,
 		DetInfo, Buffer, Sync, 	// Standard: these are mandatory
 		Roi, Bin, Flip,		// Image operations
 		Kinetics, FrameTransfer,// Acquisition modes
 		Timing,			// Read only detector timmings
 		Shutter,		// Shutter control
 		SerialLine, 		// Generic detector serial line
-		Video,			// Video capable usualy color camera 
+		Video,			// Video capable usualy color camera
 		Event,			// Asynch. event (error) generator
 	};
 	HwCap();
 	HwCap(const HwCap&);
-        HwCap(HwDetInfoCtrlObj*);
+	HwCap(HwDetInfoCtrlObj*);
 	HwCap(HwBufferCtrlObj*);
 	HwCap(HwSyncCtrlObj*);
 	HwCap(HwBinCtrlObj*);
@@ -61,4 +99,3 @@ public:
 LIMA_CONVERT_HWCAP_TO_SIP_CTRLOBJ(sipCpp, HW);
 %End
 };
- 

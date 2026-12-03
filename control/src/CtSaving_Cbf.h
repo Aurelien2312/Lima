@@ -22,7 +22,7 @@
 #ifndef CTSAVING_CBF_H
 #define CTSAVING_CBF_H
 
-#include <cbf/cbf.h>
+#include <cbflib/cbf.h>
 
 #include "lima/CtSaving.h"
 
@@ -53,7 +53,8 @@ namespace lima {
 
   protected:
     virtual void* _open(const std::string &filename,
-			std::ios_base::openmode flags);
+			std::ios_base::openmode flags,
+			CtSaving::Parameters& pars);
     virtual void _close(void*);
     virtual void _close(bool);
     virtual long _writeFile(void*,Data &data,

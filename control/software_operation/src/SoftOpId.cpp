@@ -94,7 +94,7 @@ bool SoftOpBinning::addTo(TaskMgr &aMgr,int stage)
 SoftOpBpm::SoftOpBpm() : 
   SoftOpBaseClass()
 {
-#ifndef WITHOUT_GSL
+#ifndef PROCESSLIB_WITHOUT_GSL
   m_manager = new Tasks::BpmManager(DEFAULT_HISTORY_SIZE);
   m_task = new Tasks::BpmTask(*m_manager);
 #else
@@ -106,7 +106,7 @@ SoftOpBpm::SoftOpBpm() :
 
 SoftOpBpm::~SoftOpBpm()
 {
-#ifndef WITHOUT_GSL
+#ifndef PROCESSLIB_WITHOUT_GSL
   m_task->unref();
   m_manager->unref();
 #endif
@@ -115,7 +115,7 @@ SoftOpBpm::~SoftOpBpm()
 
 bool SoftOpBpm::addTo(TaskMgr &aMgr,int stage)
 {
-#ifndef WITHOUT_GSL
+#ifndef PROCESSLIB_WITHOUT_GSL
   aMgr.addSinkTask(stage,m_task);
   return true;
 #endif
@@ -124,7 +124,7 @@ bool SoftOpBpm::addTo(TaskMgr &aMgr,int stage)
 
 void SoftOpBpm::prepare()
 {
-#ifndef WITHOUT_GSL
+#ifndef PROCESSLIB_WITHOUT_GSL
   m_manager->resetHistory();
 #endif
 }
@@ -272,7 +272,8 @@ bool SoftOpMask::addTo(TaskMgr &aMgr,int stage)
 
 SoftOpRoiCounter::SoftOpRoiCounter() : 
   SoftOpBaseClass(),
-  m_history_size(DEFAULT_HISTORY_SIZE)
+  m_history_size(DEFAULT_HISTORY_SIZE),
+  m_overflow_threshold(0)
 {
   m_task_manager.setCompatFormat("roi_%d");
 }
@@ -468,6 +469,20 @@ void SoftOpRoiCounter::_get_or_create(const std::string& roi_name,
     aCounterMgrPt = i->second.first;
     aCounterTaskPt = i->second.second;
   }
+}
+
+void SoftOpRoiCounter::getOverflowThreshold(unsigned long long& threshold)
+{
+  threshold = m_overflow_threshold;
+}
+
+void SoftOpRoiCounter::setOverflowThreshold(unsigned long long threshold)
+{
+  AutoMutex aLock(m_cond.mutex());
+  for(auto &i : m_task_manager)
+    i.second.first->setOverflowThreshold(threshold);
+
+  m_overflow_threshold = threshold;
 }
 //-------------------- ROI TO SPECTRUM --------------------
 
@@ -837,7 +852,7 @@ SoftOpPeakFinder::~SoftOpPeakFinder()
 {
   m_opt->unref();
 }
-void SoftOpPeakFinder::setMask(Data& aMask)
+void SoftOpPeakFinder::setMask(Data& /*aMask*/)
 {
 }
 
@@ -900,7 +915,7 @@ void SoftOpPeakFinder::setComputingMode(ComputingMode aComputingMode)
 
 void SoftOpPeakFinder::getComputingMode(ComputingMode &aComputingMode) const
 {
-  Tasks::PeakFinderTask::ComputingMode aMode;
+  Tasks::PeakFinderTask::ComputingMode aMode = Tasks::PeakFinderTask::MAXIMUM;
   for(NameMapConstIterator i = m_task_manager.begin(); i != m_task_manager.end();++i) {
     i->second.second->getComputingMode(aMode); 
   }

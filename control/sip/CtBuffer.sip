@@ -1,7 +1,7 @@
 //###########################################################################
 // This file is part of LImA, a Library for Image Acquisition
 //
-// Copyright (C) : 2009-2011
+// Copyright (C) : 2009-2026
 // European Synchrotron Radiation Facility
 // BP 220, Grenoble 38043
 // FRANCE
@@ -26,31 +26,17 @@ class CtBuffer {
 #include <sstream>
 using namespace lima;
 %End
-    public:
-	struct Parameters {
-		BufferMode mode;
-		long	nbBuffers;
-		short	maxMemory;
-
-		SIP_PYOBJECT __repr__() const;
-%MethodCode
-	LIMA_REPR_CODE
-%End
-	};
-
+public:
 	CtBuffer(HwInterface *hw);
 	~CtBuffer();
 
-	void setMode(BufferMode mode);
-	void getMode(BufferMode& mode /Out/) const;
+	void setAllocParameters(const BufferHelper::Parameters& params);
+	void getAllocParameters(BufferHelper::Parameters& params /Out/) const;
 
-	void setNumber(long nb_buffers);
 	void getNumber(long& nb_buffers /Out/) const;
- 
+	void getMaxHwNumber(long& nb_buffers /Out/) const;
+	void getMaxAccNumber(long& nb_buffers /Out/) const;
         void getMaxNumber(long& nb_buffers /Out/) const;
-
-	void setMaxMemory(short max_memory);
-	void getMaxMemory(short& max_memory /Out/) const;
 
 	void registerFrameCallback(CtControl *ct);
         void unregisterFrameCallback();
@@ -64,4 +50,14 @@ using namespace lima;
 
 	void getDataFromHwFrameInfo(Data& /Out/,const HwFrameInfoType&,
 				    int readBlockLen=1);
+
+	bool waitBuffersReleased(double timeout=-1);
+
+%If (POSIX_PLATFORM)
+	void setMallocTrimPad(unsigned long  pad);
+	void getMallocTrimPad(unsigned long& pad /Out/) const;
+%End
+
+private:
+	CtBuffer(const CtBuffer&);
 };

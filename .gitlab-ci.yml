@@ -1,54 +1,85 @@
-# image : docker-registry.esrf.fr/bcu/lima-ci-debian8:latest
-#before_script :
+variables:
+  GIT_SUBMODULE_PATHS: third-party/bitshuffle
+  GIT_SUBMODULE_DEPTH: 1
+  # Not recursive: lima only builds bitshuffle's bitshuffle.c/bitshuffle_core.c
+  # (see control/bitshuffle/CMakeLists.txt), never its nested zstd submodule
+  # (only used by bitshuffle's own Python --zstd option). Checking zstd out
+  # was the actual source of the recurring "Failed to copy
+  # .git/modules/third-party/bitshuffle/modules/zstd/objects/bitmap-ref-tips_*"
+  # race with conda-build's source copy: not worth fighting gc.auto timing
+  # for a submodule we never use - just stop cloning it.
+  GIT_SUBMODULE_STRATEGY: normal
+  # Disable git's background auto-gc for every git invocation, including the
+  # runner's own checkout/submodule-update before `script:` runs - that's
+  # where the bitshuffle/zstd .git copy race actually happens, too early for
+  # a `git config --global` in script to help.
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: gc.auto
+  GIT_CONFIG_VALUE_0: 0
 
 stages:
   - build
-  - test
+  - deploy
 
-build-python2 :
+.build-conda: &build-conda
   stage: build
-  script:
-    - update-alternatives --set python /usr/bin/python2.7
-    - ./install.sh --git tests python
-    - ls -l
+  retry: 2
   artifacts:
     paths:
-    - build/
+      - dist/
   tags:
-    - lima
+    - conda
 
-build-python3 :
-  stage: build
+build-linux:
+  <<: *build-conda
   script:
-    - update-alternatives --set python /usr/bin/python3.4
-    - ./install.sh --git tests python
-    - ls -l
-  artifacts:
-    paths:
-    - build/
+    - conda build conda --output-folder=dist/ -c conda-forge --channel=http://bcu-ci.esrf.fr/stable
   tags:
-    - lima
+    - linux
 
+build-win:
+  <<: *build-conda
+  script:
+    - conda build conda --prefix-length=80 --output-folder=dist/ -c conda-forge --channel=http://bcu-ci.esrf.fr/stable
+    # pwsh: conda is a function, a failure would not fail the job
+    - if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  tags:
+    - win
 
-test-python2 :
-  stage: test
+deploy-devel:
+  stage: deploy
+  environment:
+    name: devel/$CI_COMMIT_REF_NAME
+    url: http://bcu-ci.esrf.fr/devel
   dependencies:
-    - build-python2
+    - build-linux
+    - build-win
   script:
-    - update-alternatives --set python /usr/bin/python2.7
-    - cd build/
-    - ctest --timeout 10 --output-on-failure
+    - cp -Rf dist/* /conda-devel/
+    - flock /conda-devel/.reindex.lock -c "conda index --channeldata /conda-devel/"
   tags:
-    - lima
+    - conda
+    - linux
+  only:
+    - branches
+  except:
+    - stable
+  when: manual
 
-
-test-python3 :
-  stage: test
+deploy-stable:
+  stage: deploy
+  environment:
+    name: production
+    url: http://bcu-ci.esrf.fr/stable
   dependencies:
-    - build-python3
+    - build-linux
+    - build-win
   script:
-    - update-alternatives --set python /usr/bin/python3.4
-    - cd build/
-    - ctest --timeout 10 --output-on-failure
+    - cp -Rf dist/* /conda/
+    - flock /conda/.reindex.lock -c "conda index --channeldata /conda/"
   tags:
-    - lima
+    - conda
+    - linux
+  only:
+    - tags
+    - stable
