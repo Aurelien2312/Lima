@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 project(Lima LANGUAGES C CXX)
+include(cmake/project_version.cmake)
 
 option(BUILD_SHARED_LIBS "Build using shared libraries" ON)
 
@@ -101,9 +102,13 @@ endif()
 # Target
 # --------------------------------------------------------------------------
 
-add_library(limacore SHARED ${sources})
+add_library(limacore SHARED
+    ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME_LOWER}/project_version.cc
+    ${sources}
+)
 target_include_directories(limacore
     PUBLIC ${includedirs}
+           "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>"
 )
 target_link_libraries(limacore
     PUBLIC 
@@ -150,6 +155,11 @@ endif()
 install(
     TARGETS limacore
     LIBRARY DESTINATION lib
+)
+
+install(
+    FILES ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME_LOWER}/project_version.h
+    DESTINATION include/lima
 )
 
 # --------------------------------------------------------------------------

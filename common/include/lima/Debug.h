@@ -266,8 +266,13 @@ public:
 	template <class T>
 	const TDebProxy& operator <<(const T& o) const
 	{
-		if (isActive()) 
+		if (isActive()) {
+#ifdef WITH_YAT_STREAM
+			*DebParams::oss_yat_stream << o;
+#else
 			*DebParams::s_deb_stream << o;
+#endif
+		}
 		return *this;
 	}
 
@@ -463,24 +468,6 @@ inline TDebProxy<true>::~TDebProxy()
 	delete m_lock;
 }
 
-inline bool DebProxy::isActive() const
-{
-	return !!m_lock;
-}
-
-template <class T>
-inline const DebProxy& DebProxy::operator <<(const T& o) const
-{
-	if (isActive()) 
-    {
-#ifdef WITH_YAT_STREAM              
-        *DebParams::oss_yat_stream<< o;                 
-#else       
-		*DebParams::s_deb_stream<< o;           
-#endif        
-    }
-	return *this;
-}
 template <>
 inline TDebProxy<false>::TDebProxy()
 {}
