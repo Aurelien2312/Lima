@@ -179,6 +179,24 @@ private:
 	AutoLockData *d;
 };
 
+template <class M>
+class AutoUnlock
+{
+ public:
+	AutoUnlock(const AutoUnlock& o)
+		: l(o.l)
+	{ l.unlock(); }
+	 
+	AutoUnlock(AutoLock<M>& p)
+		: l(p)
+	{ l.unlock(); }
+	 
+	~AutoUnlock()
+	{ l.lock(); }
+	 
+ private:
+	 AutoLock<M>& l;
+ };
 
 /********************************************************************
  * AutoPtr
