@@ -100,7 +100,6 @@ if (WIN32)
     list(FILTER sources EXCLUDE REGEX ".*/camera/pilatus/doc/camera_sirius.def$")
     list(FILTER sources EXCLUDE REGEX ".*/camera/pilatus/doc/camera_px1.def$")
     list(FILTER sources EXCLUDE REGEX ".*/common/src/SimplePipe.cpp$")
-    list(FILTER sources EXCLUDE REGEX ".*/common/src/RegExUtils.cpp$")
     list(FILTER sources EXCLUDE REGEX ".*/hardware/src/HwFileEventMgr.cpp$")
 endif()
 
