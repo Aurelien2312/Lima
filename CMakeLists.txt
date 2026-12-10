@@ -13,6 +13,12 @@ include(LimaTools)
 # --------------------------------------------------------------------------
 # Dependencies
 # --------------------------------------------------------------------------
+if(WIN32)
+    find_package(pthreads4w CONFIG REQUIRED)
+    # Supply the Conan target to Processlib's legacy pthread library lookup.
+    set(PTHREAD_WIN32_LIB pthreads4w::pthreads4w)
+endif()
+
 add_subdirectory(third-party/Processlib)
 find_package(nexuscpp CONFIG REQUIRED)
 find_package(HDF5 CONFIG REQUIRED)

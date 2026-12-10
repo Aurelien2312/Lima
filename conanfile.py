@@ -237,6 +237,8 @@ class LimaDetectorConan(ConanFile):
     def requirements(self):
         self.requires("yat4tango/[>=1.0]@soleil/stable")
         self.requires("nexuscpp/[>=4]@soleil/stable")
+        if self.settings.os == "Windows":
+            self.requires("pthreads4w/3.0.0")
         if self.options.get_safe("with_andor"):
             self.requires("atmcd/2.83.3@soleil/stable")
         if self.options.get_safe("with_basler"):
