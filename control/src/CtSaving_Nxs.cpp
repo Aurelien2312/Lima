@@ -62,7 +62,8 @@ SaveContainerNxs::~SaveContainerNxs()
 //--------------------------------------------------------------------------------------------------------------------
 //- Event rising by CtSaving when frame is acquired (newFrameReady)
 //--------------------------------------------------------------------------------------------------------------------
-void* SaveContainerNxs::_open(const std::string &filename, std::ios_base::openmode openFlags)
+void* SaveContainerNxs::_open(const std::string &filename, std::ios_base::openmode openFlags,
+			      CtSaving::Parameters& pars)
 {
 	DEB_MEMBER_FUNCT();
 	return (void*)true;
