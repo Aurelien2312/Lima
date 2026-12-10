@@ -29,7 +29,7 @@
 #include <queue>
 
 #if defined(_WIN32)
-#include <WinBase.h>
+#include <windows.h>
 #define pid_t DWORD
 #endif
 
