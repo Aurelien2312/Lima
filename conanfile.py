@@ -280,4 +280,7 @@ class LimaDetectorConan(ConanFile):
             tc.variables[cm_name] = val
 
         self.set_cmake_variables(tc)
+        tc.variables["PROJECT_NAME"] = "Lima"
+        # Also replace the name cached by earlier Conan configurations.
+        tc.cache_variables["PROJECT_NAME"] = "Lima"
         tc.generate()
