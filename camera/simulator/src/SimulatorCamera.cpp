@@ -22,7 +22,11 @@
 #include "SimulatorCamera.h"
 
 #include <string>
+#ifdef __unix
 #include <unistd.h>
+#else
+#include <processlib/win/unistd.h>
+#endif
 #include <cmath>
 
 using namespace lima;
