@@ -271,8 +271,6 @@ public:
 	void getMaxConcurrentWritingTask(int&, int stream_idx = 0) const;
 	void setMaxConcurrentWritingTask(int, int stream_idx = 0);
 
-    void abortFileWriting(bool is_abort){m_save_cnt->_abort(is_abort);}
-
 	class Stream;
 
 	class LIMACORE_API SaveContainer
@@ -417,6 +415,7 @@ public:
 
 		void setEnableLogStat(bool enable);
 		void getEnableLogStat(bool& enable) const;
+		void _abort(bool is_abort) { _close(is_abort); }
 
 		BufferHelper& getZBufferHelper() { return m_zbuffer_helper; }
 		int getNbZBuffers() { return m_nb_zbuffers; }
@@ -426,6 +425,7 @@ public:
 			std::ios_base::openmode flags,
 			CtSaving::Parameters& pars) = 0;
 		virtual void _close(void*) = 0;
+		virtual void _close(bool) = 0;
 		virtual long _writeFile(void*, Data& data,
 			CtSaving::HeaderMap& aHeader,
 			FileFormat) = 0;
@@ -600,6 +600,7 @@ public:
 		}
 
 		void clear();
+		void abortFileWriting(bool is_abort) { m_save_cnt->_abort(is_abort); }
 
 		bool isReady() const
 		{
@@ -731,6 +732,7 @@ private:
 	void _prepare();
 	void _stop();
 	void _close();
+	void _abort(bool is_abort);
 	void _getCommonHeader(HeaderMap&);
 	bool _needParallelCompression();
 	bool _needCompression(Data&);
