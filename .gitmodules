@@ -48,7 +48,7 @@
 	url = https://github.com/soleil-ica/Lima-camera-eiger
 [submodule "applications/tango/cpp"]
 	path = applications/tango/cpp
-	url = https://github.com/soleil-ica/Lima-tango-cpp
+	url = https://github.com/Huss94/Lima-tango-cpp.git
 [submodule "camera/slsjungfrau"]
 	path = camera/slsjungfrau
 	url = https://github.com/soleil-ica/Lima-camera-slsjungfrau.git
